@@ -135,6 +135,9 @@ pub fn validate_staged_engine(
         ));
     }
     if let Some(required) = required_strategy {
+        let required = required
+            .strip_suffix(strategy::WARP_SUFFIX)
+            .unwrap_or(required);
         let found = discovered
             .iter()
             .any(|entry| entry.summary.id == required && entry.summary.supported);

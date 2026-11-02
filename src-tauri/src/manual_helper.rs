@@ -295,7 +295,31 @@ fn elevated_start(strategy_id: &str) -> Result<(Receipt, Option<AppError>), AppE
         .batch_path
         .parent()
         .ok_or_else(|| failure("Папка стратегии недоступна."))?;
-    let command = spawn_batch(&plan.batch_path, batch_directory)?;
+    let generated = if plan.warp {
+        let source =
+            fs::read_to_string(&plan.batch_path).map_err(|e| os_detail("Read strategy", e))?;
+        let content = crate::strategy::warp_batch(&source)?;
+        let path = batch_directory.join(format!(
+            "warp-test-{}.bat",
+            crate::service_helper::new_pipe_id()?
+        ));
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .map_err(|e| os_detail("Create WARP profile", e))?;
+        let generated = GeneratedBatch(path);
+        file.write_all(content.as_bytes())
+            .map_err(|e| os_detail("Write WARP profile", e))?;
+        Some(generated)
+    } else {
+        None
+    };
+    let batch = generated
+        .as_ref()
+        .map(|value| value.0.as_path())
+        .unwrap_or(&plan.batch_path);
+    let command = spawn_batch(batch, batch_directory)?;
     let cmd_pid = unsafe { GetProcessId(command.0) };
     let cmd_time = creation_time(command.0)?;
     let child = match await_child(cmd_pid, cmd_time, &expected_winws) {
@@ -962,5 +986,12 @@ mod tests {
             console_hidden: false,
         };
         assert!(validate_receipt(&receipt).is_err());
+    }
+}
+
+struct GeneratedBatch(PathBuf);
+impl Drop for GeneratedBatch {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
     }
 }

@@ -188,7 +188,15 @@ async fn get_strategies() -> Result<Vec<strategy::StrategySummary>, AppError> {
             Ok(_) => (),
         }
         let discovered = strategy::discover_strategies(&root)?;
-        Ok(discovered.into_iter().map(|item| item.summary).collect())
+        let mut summaries = Vec::new();
+        for item in discovered {
+            let mut warp = item.summary.clone();
+            warp.id.push_str(strategy::WARP_SUFFIX);
+            warp.display_name.push_str(" + WARP (TEST)");
+            summaries.push(item.summary);
+            summaries.push(warp);
+        }
+        Ok(summaries)
     })
     .await
     .map_err(|_| AppError::task_join())?
@@ -637,11 +645,19 @@ fn resolve_strategy(strategy_id: &str) -> Result<strategy::LaunchPlan, AppError>
     storage_security::verify_engine_storage()?;
     let root =
         diagnostics::engine_dir().map_err(|detail| AppError::diagnostics().with_detail(detail))?;
+    let base_id = strategy_id
+        .strip_suffix(strategy::WARP_SUFFIX)
+        .unwrap_or(strategy_id);
     let strategies = strategy::discover_strategies(&root)?;
     strategies
         .into_iter()
-        .find(|strategy| strategy.summary.id == strategy_id)
+        .find(|strategy| strategy.summary.id == base_id)
         .and_then(|strategy| strategy.launch_plan)
+        .map(|mut plan| {
+            plan.warp = base_id != strategy_id;
+            plan.strategy_id = strategy_id.to_owned();
+            plan
+        })
         .ok_or_else(|| {
             AppError::new(
                 "strategy_unavailable",

@@ -24,6 +24,7 @@ pub struct StrategySummary {
 
 #[derive(Debug, Clone)]
 pub struct LaunchPlan {
+    pub warp: bool,
     pub strategy_id: String,
     /// Canonical official BAT path. The BAT runner uses this field.
     pub batch_path: PathBuf,
@@ -194,6 +195,7 @@ fn build_plan(root: &Path, path: &Path, id: &str) -> Result<LaunchPlan, String> 
         return Err("Путь winws.exe выходит за пределы папки bin.".into());
     }
     Ok(LaunchPlan {
+        warp: false,
         strategy_id: id.to_string(),
         batch_path,
         executable_path,
@@ -293,5 +295,37 @@ mod tests {
         fixture.add_strategy("general.bat", b"echo ok");
         fs::remove_file(fixture.0.join("bin/winws.exe")).unwrap();
         assert!(!fixture.discover()[0].summary.supported);
+    }
+}
+
+pub const WARP_SUFFIX: &str = " (WARP TEST)";
+pub fn warp_batch(source: &str) -> Result<String, AppError> {
+    let marker = "--wf-udp=";
+    if source.matches(marker).count() != 1 || !source.contains("--filter-udp=443 ") {
+        return Err(AppError::diagnostics().with_detail("Unsupported WARP strategy format".into()));
+    }
+    let start = source.find(marker).unwrap() + marker.len();
+    let end = source[start..]
+        .find(char::is_whitespace)
+        .map(|n| n + start)
+        .ok_or_else(AppError::diagnostics)?;
+    let mut result = source.to_owned();
+    result.insert_str(end, ",500,1701,4500,8095,2408");
+    let rule = "--filter-udp=500,1701,4500,8095,2408 --dpi-desync=fake --dpi-desync-repeats=12 --dpi-desync-any-protocol=1 --dpi-desync-fake-unknown-udp=\"%BIN%ACTIVE_GAME_UDP.bin\" --dpi-desync-cutoff=n2 --new ^\r\n";
+    Ok(result.replacen("--filter-udp=443 ", &format!("{rule}--filter-udp=443 "), 1))
+}
+
+#[cfg(test)]
+mod warp_tests {
+    use super::*;
+    #[test]
+    fn adds_ports_and_one_profile_before_existing_filters() {
+        let source = "start winws --wf-udp=443,%GameFilterUDP% ^\r\n--filter-udp=443 --new ^\r\n--filter-udp=443";
+        let modified = warp_batch(source).unwrap();
+        assert!(modified.contains("%GameFilterUDP%,500,1701,4500,8095,2408 ^"));
+        assert_eq!(modified.matches("--filter-udp=500,").count(), 1);
+        assert!(modified.ends_with("--filter-udp=443 --new ^\r\n--filter-udp=443"));
+        assert!(warp_batch("echo unsupported").is_err());
+        assert!(warp_batch(&format!("{source} --wf-udp=5")).is_err());
     }
 }

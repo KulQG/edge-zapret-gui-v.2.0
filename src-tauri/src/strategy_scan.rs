@@ -411,13 +411,16 @@ fn validate_request(request: &ScanRequest) -> Result<Vec<String>, AppError> {
                 "Стратегия выбрана повторно.",
             ));
         }
-        let item = found
+        let base_id = id.strip_suffix(crate::strategy::WARP_SUFFIX).unwrap_or(id);
+        let _item = found
             .iter()
-            .find(|item| item.summary.id == *id && item.summary.supported && is_alt_strategy(id))
+            .find(|item| {
+                item.summary.id == base_id && item.summary.supported && is_alt_strategy(base_id)
+            })
             .ok_or_else(|| {
                 scan_error("scan_strategy_invalid", "Выбранная стратегия недоступна.")
             })?;
-        selected.push(item.summary.id.clone());
+        selected.push(id.clone());
     }
     Ok(selected)
 }
