@@ -10,6 +10,7 @@ mod diagnostics;
 mod driver;
 mod engine_update;
 mod error;
+mod gui_update;
 mod installation;
 mod logging;
 mod manual_helper;
@@ -176,6 +177,11 @@ async fn get_config() -> Result<AppConfig, AppError> {
 }
 
 #[tauri::command]
+fn get_installation_options() -> installation::InstallationOptions {
+    installation::options()
+}
+
+#[tauri::command]
 async fn get_strategies() -> Result<Vec<strategy::StrategySummary>, AppError> {
     tauri::async_runtime::spawn_blocking(|| {
         let root = diagnostics::engine_dir()
@@ -188,13 +194,21 @@ async fn get_strategies() -> Result<Vec<strategy::StrategySummary>, AppError> {
             Ok(_) => (),
         }
         let discovered = strategy::discover_strategies(&root)?;
+        let warp_enabled = installation::options().warp_strategies;
         let mut summaries = Vec::new();
         for item in discovered {
-            let mut warp = item.summary.clone();
-            warp.id.push_str(strategy::WARP_SUFFIX);
-            warp.display_name.push_str(" + WARP (TEST)");
+            let warp = item
+                .launch_plan
+                .as_ref()
+                .filter(|plan| warp_enabled && plan.supports_warp())
+                .map(|_| {
+                    let mut summary = item.summary.clone();
+                    summary.id.push_str(strategy::WARP_SUFFIX);
+                    summary.display_name.push_str(" + WARP (TEST)");
+                    summary
+                });
             summaries.push(item.summary);
-            summaries.push(warp);
+            summaries.extend(warp);
         }
         Ok(summaries)
     })
@@ -205,6 +219,7 @@ async fn get_strategies() -> Result<Vec<strategy::StrategySummary>, AppError> {
 #[tauri::command]
 async fn select_strategy(strategy_id: String) -> Result<(), AppError> {
     tauri::async_runtime::spawn_blocking(move || {
+        strategy::require_warp_option(&strategy_id)?;
         let plan = resolve_strategy(&strategy_id)?;
         let _write = CONFIG_WRITE_LOCK
             .lock()
@@ -229,8 +244,16 @@ async fn save_appearance(settings: config::AppearanceSettings) -> Result<AppConf
             .lock()
             .map_err(|_| AppError::config_write())?;
         let paths = DataPaths::discover()?;
-        appearance::verify_references(&paths, &settings)?;
         let mut current = config::load_config(&paths)?;
+        if settings.background_asset != current.appearance.background_asset
+            && settings
+                .background_asset
+                .as_deref()
+                .is_some_and(config::is_video_asset)
+        {
+            require_video_option()?;
+        }
+        appearance::verify_references(&paths, &settings)?;
         current.appearance = settings;
         config::save_config(&paths, &current)?;
         // The configuration is durable before removing replaceable, unused copies.
@@ -254,34 +277,38 @@ async fn save_appearance(settings: config::AppearanceSettings) -> Result<AppConf
 async fn import_appearance_asset(
     request: tauri::ipc::Request<'_>,
 ) -> Result<appearance::ImportedAsset, AppError> {
-    // Raw IPC avoids expanding image bytes into a large JSON number array.
+    let extension = request
+        .headers()
+        .get("x-image-extension")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|extension| {
+            appearance::upload_size_limit(extension).map(|limit| (extension, limit))
+        })
+        .ok_or_else(|| {
+            AppError::new(
+                "appearance_extension_invalid",
+                "Формат файла оформления не поддерживается.",
+                "Выберите PNG, JPEG, WebP или видео MP4/WebM.",
+            )
+        })?;
+    let (extension, limit) = extension;
+    if matches!(extension, "mp4" | "webm") {
+        require_video_option()?;
+    }
+    // Raw IPC avoids expanding media bytes into a large JSON number array.
     let bytes = match request.body() {
-        tauri::ipc::InvokeBody::Raw(bytes)
-            if !bytes.is_empty() && bytes.len() <= 8 * 1024 * 1024 =>
-        {
+        tauri::ipc::InvokeBody::Raw(bytes) if !bytes.is_empty() && bytes.len() <= limit => {
             bytes.clone()
         }
         _ => {
             return Err(AppError::new(
                 "appearance_upload_invalid",
-                "Не удалось принять изображение: файл пустой или больше 8 МиБ.",
-                "Выберите PNG, JPEG или WebP размером до 8 МиБ.",
+                "Файл оформления пуст или превышает допустимый размер.",
+                "Выберите изображение до 8 МиБ или видео до 32 МиБ.",
             ))
         }
     };
-    let extension = request
-        .headers()
-        .get("x-image-extension")
-        .and_then(|value| value.to_str().ok())
-        .filter(|value| matches!(*value, "png" | "jpg" | "jpeg" | "webp"))
-        .ok_or_else(|| {
-            AppError::new(
-                "appearance_extension_invalid",
-                "Формат изображения не поддерживается.",
-                "Выберите PNG, JPEG или WebP.",
-            )
-        })?
-        .to_owned();
+    let extension = extension.to_owned();
     tauri::async_runtime::spawn_blocking(move || {
         let _assets = APPEARANCE_ASSET_LOCK
             .lock()
@@ -295,6 +322,9 @@ async fn import_appearance_asset(
 #[tauri::command]
 async fn read_appearance_asset(asset_id: String) -> Result<tauri::ipc::Response, AppError> {
     tauri::async_runtime::spawn_blocking(move || {
+        if config::is_video_asset(&asset_id) {
+            require_video_option()?;
+        }
         let _assets = APPEARANCE_ASSET_LOCK
             .lock()
             .map_err(|_| AppError::config_read())?;
@@ -303,6 +333,17 @@ async fn read_appearance_asset(asset_id: String) -> Result<tauri::ipc::Response,
     })
     .await
     .map_err(|_| AppError::task_join())?
+}
+
+fn require_video_option() -> Result<(), AppError> {
+    if !installation::options().video_background {
+        return Err(AppError::new(
+            "appearance_video_disabled",
+            "Видеофон выключен в параметрах установки.",
+            "Запустите установщик и включите опцию видеофона.",
+        ));
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -318,6 +359,7 @@ async fn start_manual(
         if strategy_scan::pending_recovery()? {
             return Err(scan_recovery_pending());
         }
+        strategy::require_warp_option(&strategy_id)?;
         let plan = resolve_strategy(&strategy_id)?;
         check_manual_conflicts(None)?;
         let status = manager
@@ -391,6 +433,25 @@ async fn get_rollback_available() -> Result<bool, AppError> {
             return Ok(false);
         }
         update::retained_engine_rollback(&current).map(|path| path.is_some())
+    })
+    .await
+    .map_err(|_| AppError::task_join())?
+}
+
+#[tauri::command]
+async fn check_gui_update() -> Result<Option<gui_update::GuiUpdateOffer>, AppError> {
+    tauri::async_runtime::spawn_blocking(gui_update::check)
+        .await
+        .map_err(|_| AppError::task_join())?
+}
+
+#[tauri::command]
+async fn download_gui_update(
+    version: String,
+    sha256: String,
+) -> Result<gui_update::DownloadedInstaller, AppError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        gui_update::download(gui_update::GuiUpdateOffer { version, sha256 })
     })
     .await
     .map_err(|_| AppError::task_join())?
@@ -645,16 +706,13 @@ fn resolve_strategy(strategy_id: &str) -> Result<strategy::LaunchPlan, AppError>
     storage_security::verify_engine_storage()?;
     let root =
         diagnostics::engine_dir().map_err(|detail| AppError::diagnostics().with_detail(detail))?;
-    let base_id = strategy_id
-        .strip_suffix(strategy::WARP_SUFFIX)
-        .unwrap_or(strategy_id);
     let strategies = strategy::discover_strategies(&root)?;
     strategies
-        .into_iter()
-        .find(|strategy| strategy.summary.id == base_id)
-        .and_then(|strategy| strategy.launch_plan)
+        .iter()
+        .find_map(|strategy| strategy.plan_for_id(strategy_id))
+        .cloned()
         .map(|mut plan| {
-            plan.warp = base_id != strategy_id;
+            plan.warp = strategy_id.ends_with(strategy::WARP_SUFFIX);
             plan.strategy_id = strategy_id.to_owned();
             plan
         })
@@ -692,7 +750,7 @@ fn check_manual_conflicts(owned_pid: Option<u32>) -> Result<(), AppError> {
         .find(|process| Some(process.pid) != owned_pid)
     {
         return Err(manual_error(&format!(
-            "Обнаружен winws.exe PID {} ({}). Приложение не будет останавливать этот процесс автоматически.",
+            "Обнаружен процесс zapret с PID {} ({}). Приложение не будет останавливать этот процесс автоматически.",
             process.pid,
             process.executable_path.as_deref().unwrap_or("путь недоступен")
         )));
@@ -738,6 +796,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_diagnostics,
             get_config,
+            get_installation_options,
             save_appearance,
             import_appearance_asset,
             read_appearance_asset,
@@ -754,6 +813,8 @@ pub fn run() {
             update_engine,
             rollback_engine,
             get_rollback_available,
+            check_gui_update,
+            download_gui_update,
             open_service_console
         ])
         .run(tauri::generate_context!())

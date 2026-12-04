@@ -6,6 +6,7 @@
   "permissions": [
     "allow-get-diagnostics",
     "allow-get-config",
+    "allow-get-installation-options",
     "allow-save-appearance",
     "allow-import-appearance-asset",
     "allow-read-appearance-asset",
@@ -22,6 +23,8 @@
     "allow-update-engine",
     "allow-rollback-engine",
     "allow-get-rollback-available",
+    "allow-check-gui-update",
+    "allow-download-gui-update",
     "allow-open-service-console",
     "core:event:allow-listen"
   ]

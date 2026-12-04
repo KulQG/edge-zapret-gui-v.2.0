@@ -6,6 +6,8 @@ Windows desktop controller for the official Flowseal zapret release, built with 
 
 The Home screen has a strategy selector, **Start/Stop**, **Update**, rollback when a previous engine is available, and a button that opens the official `service.bat` in a **visible** console. The bundled lineup image is the default background; Appearance customizes the background while preserving existing local settings and assets. The ZAPRET wordmark remains on Home. Native service management and guided diagnostics are no longer in the GUI.
 
+**Обновление GUI** checks the latest stable release of this app on GitHub. Download the offered installer from Home. The app verifies the file against the SHA-256 from the release, then selects the downloaded file in Explorer. Close the GUI and start the installer to apply the upgrade.
+
 Start runs the selected official `general*.bat` from the verified managed release through the system `cmd.exe` with normal Windows UAC. The helper hides the console owned by that launch without closing it. Stop targets only the verified process owned by the app. Closing the GUI leaves a running strategy active; reopen the GUI to see its status and stop it. The console may briefly flash at startup; zero-flash launch has not been proven. Use the visible official service menu for service tasks. Its console is intentionally left open for interaction.
 
 The known working strategy is `general (FAKE TLS AUTO ALT2).bat`. In a separate manual test, the user confirmed YouTube playback without VPN with its official BAT console visible and again after that same console was hidden. GUI Start/Stop, process persistence across GUI exit, and hidden-console ownership have been checked mechanically. **Playback and seeking without VPN after starting from the GUI have not yet been verified by the user.** A running `winws.exe` or WinDivert alone does not establish that traffic bypass works.
@@ -46,7 +48,9 @@ npm run package:windows
 npm run verify:release
 ```
 
-The installer is emitted under `src-tauri/target/release/bundle/nsis`. It installs to protected Program Files and prepares protected engine storage in ProgramData. It does not remove engine or user data on uninstall. Uninstall is blocked while a zapret service is installed; remove that service through the visible official `service.bat` console first. The installer is **unsigned**. Build and release audits do not replace [Windows acceptance testing](docs/windows-test-plan.md) or the [release checklist](docs/release-checklist.md).
+The installer is emitted under `src-tauri/target/release/bundle/nsis`. Releases use a major and minor number, such as `2.0`. Keep the patch component at zero in the build manifests. The release audit writes the verified installer with the two-part version in its filename and records its SHA-256.
+
+The installer uses protected Program Files and prepares protected engine storage in ProgramData. Uninstall preserves engine and user data. Remove any installed zapret service through the visible official `service.bat` console before uninstalling. The installer is **unsigned**. See the [Windows acceptance plan](docs/windows-test-plan.md) and [release checklist](docs/release-checklist.md).
 
 The GUI has no automatic application updater or update endpoint. The Update button updates Flowseal only.
 

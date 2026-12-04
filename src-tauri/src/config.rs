@@ -88,7 +88,7 @@ impl AppearanceSettings {
             || self
                 .mascot_asset
                 .as_deref()
-                .is_some_and(|id| !validate_asset_id(id))
+                .is_some_and(|id| !validate_asset_id(id) || is_video_asset(id))
         {
             return Err(AppError::config_invalid());
         }
@@ -105,7 +105,12 @@ pub fn validate_asset_id(id: &str) -> bool {
         && hash
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-        && matches!(extension, "png" | "jpg" | "webp")
+        && matches!(extension, "png" | "jpg" | "webp" | "mp4" | "webm")
+}
+
+pub(crate) fn is_video_asset(id: &str) -> bool {
+    id.rsplit_once('.')
+        .is_some_and(|(_, ext)| matches!(ext, "mp4" | "webm"))
 }
 
 impl Default for AppConfig {

@@ -1,4 +1,4 @@
-//! Validated local copies of user-selected appearance images.
+//! Validated local copies of user-selected appearance media.
 
 use crate::config::{validate_asset_id, AppearanceSettings, DataPaths};
 use crate::error::AppError;
@@ -12,6 +12,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
+const MAX_VIDEO_BYTES: usize = 32 * 1024 * 1024;
 const MAX_DIMENSION: u32 = 8192;
 const MAX_PIXELS: u64 = 16_000_000;
 const MAX_DECODE_BYTES: u64 = 64 * 1024 * 1024;
@@ -32,11 +33,10 @@ pub fn import_asset(
     extension: &str,
     bytes: &[u8],
 ) -> Result<ImportedAsset, AppError> {
-    let (format, canonical_extension, mime) = format_for_extension(extension)?;
-    validate_image(bytes, format)?;
+    let (canonical_extension, mime) = validate_media(bytes, extension)?;
     let asset_id = format!("{:x}.{}", Sha256::digest(bytes), canonical_extension);
     if !validate_asset_id(&asset_id) {
-        return Err(invalid("Не удалось создать безопасное имя изображения."));
+        return Err(invalid("Не удалось создать безопасное имя файла."));
     }
     check_managed_directory(&paths.appearance_dir, true)?;
     let destination = paths.appearance_dir.join(&asset_id);
@@ -51,8 +51,8 @@ pub fn import_asset(
     if count >= MAX_ASSETS || total_bytes.saturating_add(bytes.len() as u64) > MAX_STORE_BYTES {
         return Err(AppError::new(
             "appearance_storage_full",
-            "Достигнут лимит локальных изображений оформления.",
-            "Удалите ненужные изображения из папки оформления и повторите попытку.",
+            "Достигнут лимит локальных файлов оформления.",
+            "Удалите ненужные файлы из папки оформления и повторите попытку.",
         ));
     }
     let serial = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
@@ -89,26 +89,26 @@ pub fn import_asset(
 /// Read only a named, content-addressed asset from the application's own data directory.
 pub fn read_asset(paths: &DataPaths, asset_id: &str) -> Result<Vec<u8>, AppError> {
     if !validate_asset_id(asset_id) {
-        return Err(invalid("Имя изображения содержит недопустимые символы."));
+        return Err(invalid("Имя файла содержит недопустимые символы."));
     }
     check_managed_directory(&paths.appearance_dir, false)?;
     let file_path = paths.appearance_dir.join(asset_id);
     let metadata = fs::symlink_metadata(&file_path).map_err(|_| missing())?;
-    if !metadata.is_file() || is_reparse_point(&metadata) || metadata.len() > MAX_IMAGE_BYTES as u64
-    {
+    let limit = asset_size_limit(asset_id);
+    if !metadata.is_file() || is_reparse_point(&metadata) || metadata.len() > limit as u64 {
         return Err(invalid(
-            "Файл изображения не является допустимым обычным файлом.",
+            "Файл оформления не является допустимым обычным файлом.",
         ));
     }
     ensure_direct_child(&paths.appearance_dir, &file_path)?;
     let mut bytes = Vec::with_capacity(metadata.len() as usize);
     fs::File::open(&file_path)
         .map_err(|_| missing())?
-        .take(MAX_IMAGE_BYTES as u64 + 1)
+        .take(limit as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| storage_error())?;
-    if bytes.len() > MAX_IMAGE_BYTES {
-        return Err(invalid("Изображение превышает предел 8 МиБ."));
+    if bytes.len() > limit {
+        return Err(invalid("Файл оформления превышает допустимый размер."));
     }
     let actual_id = format!(
         "{:x}.{}",
@@ -116,15 +116,16 @@ pub fn read_asset(paths: &DataPaths, asset_id: &str) -> Result<Vec<u8>, AppError
         asset_id.rsplit_once('.').map(|(_, ext)| ext).unwrap_or("")
     );
     if actual_id != asset_id {
-        return Err(invalid("Содержимое локального изображения изменилось."));
+        return Err(invalid(
+            "Содержимое локального файла оформления изменилось.",
+        ));
     }
     let extension = asset_id.rsplit_once('.').map(|(_, ext)| ext).unwrap_or("");
-    let (format, _, _) = format_for_extension(extension)?;
-    validate_image(&bytes, format)?;
+    validate_media(&bytes, extension)?;
     Ok(bytes)
 }
 
-/// Reject settings that refer to missing, replaced, or unsupported local images.
+/// Reject settings that refer to missing, replaced, or unsupported local media.
 pub fn verify_references(paths: &DataPaths, settings: &AppearanceSettings) -> Result<(), AppError> {
     if let Some(id) = &settings.background_asset {
         read_asset(paths, id)?;
@@ -135,6 +136,56 @@ pub fn verify_references(paths: &DataPaths, settings: &AppearanceSettings) -> Re
         }
     }
     Ok(())
+}
+
+pub(crate) fn upload_size_limit(extension: &str) -> Option<usize> {
+    match extension {
+        "mp4" | "webm" => Some(MAX_VIDEO_BYTES),
+        "png" | "jpg" | "jpeg" | "webp" => Some(MAX_IMAGE_BYTES),
+        _ => None,
+    }
+}
+
+fn asset_size_limit(asset_id: &str) -> usize {
+    if crate::config::is_video_asset(asset_id) {
+        MAX_VIDEO_BYTES
+    } else {
+        MAX_IMAGE_BYTES
+    }
+}
+
+fn validate_media(bytes: &[u8], extension: &str) -> Result<(&'static str, &'static str), AppError> {
+    let (extension, mime, header_matches) = match extension {
+        "mp4" => (
+            "mp4",
+            "video/mp4",
+            bytes.get(..8).is_some_and(|header| {
+                let ftyp_size = u32::from_be_bytes(header[..4].try_into().unwrap()) as usize;
+                &header[4..] == b"ftyp" && (16..=bytes.len()).contains(&ftyp_size)
+            }),
+        ),
+        "webm" => (
+            "webm",
+            "video/webm",
+            bytes.starts_with(b"\x1a\x45\xdf\xa3")
+                && bytes[..bytes.len().min(128)]
+                    .windows(7)
+                    .any(|tag| tag == b"\x42\x82\x84webm"),
+        ),
+        _ => {
+            let (format, extension, mime) = format_for_extension(extension)?;
+            validate_image(bytes, format)?;
+            return Ok((extension, mime));
+        }
+    };
+    if !header_matches || bytes.len() > MAX_VIDEO_BYTES {
+        return Err(AppError::new(
+            "appearance_video_invalid",
+            "Файл видео повреждён, имеет другой формат или слишком велик.",
+            "Выберите видео MP4 или WebM размером до 32 МиБ.",
+        ));
+    }
+    Ok((extension, mime))
 }
 
 /// Remove only unreferenced managed assets after the new configuration is durable.
@@ -341,22 +392,20 @@ fn store_usage(path: &Path) -> Result<(usize, u64), AppError> {
 
 fn verify_existing(path: &Path, asset_id: &str) -> Result<(), AppError> {
     let metadata = fs::symlink_metadata(path).map_err(|_| storage_error())?;
-    if !metadata.is_file() || is_reparse_point(&metadata) || metadata.len() > MAX_IMAGE_BYTES as u64
-    {
+    let limit = asset_size_limit(asset_id);
+    if !metadata.is_file() || is_reparse_point(&metadata) || metadata.len() > limit as u64 {
         return Err(invalid("Существующий файл оформления недопустим."));
     }
     ensure_direct_child(path.parent().ok_or_else(storage_error)?, path)?;
     let mut bytes = Vec::new();
     fs::File::open(path)
         .map_err(|_| storage_error())?
-        .take(MAX_IMAGE_BYTES as u64 + 1)
+        .take(limit as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| storage_error())?;
     let extension = asset_id.rsplit_once('.').map(|(_, ext)| ext).unwrap_or("");
-    if format!("{:x}.{extension}", Sha256::digest(&bytes)) != asset_id {
-        return Err(invalid(
-            "Существующее изображение изменено; импорт остановлен.",
-        ));
+    if bytes.len() > limit || format!("{:x}.{extension}", Sha256::digest(&bytes)) != asset_id {
+        return Err(invalid("Существующий файл оформления был изменён."));
     }
     Ok(())
 }
@@ -384,7 +433,7 @@ fn invalid(detail: &'static str) -> AppError {
 fn storage_error() -> AppError {
     AppError::new(
         "appearance_storage_failed",
-        "Не удалось сохранить изображение оформления.",
+        "Не удалось сохранить файл оформления.",
         "Проверьте доступ и свободное место в папке данных приложения.",
     )
 }
@@ -392,8 +441,8 @@ fn storage_error() -> AppError {
 fn missing() -> AppError {
     AppError::new(
         "appearance_asset_missing",
-        "Локальное изображение оформления не найдено.",
-        "Выберите изображение снова или восстановите стандартное оформление.",
+        "Локальный файл оформления не найден.",
+        "Выберите файл снова или восстановите стандартное оформление.",
     )
 }
 
@@ -473,6 +522,36 @@ mod tests {
         assert_eq!(read_asset(&paths, &imported.asset_id).unwrap(), png);
         fs::write(paths.appearance_dir.join(&imported.asset_id), b"tampered").unwrap();
         assert!(read_asset(&paths, &imported.asset_id).is_err());
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn video_background_round_trips_and_rejects_mismatched_formats() {
+        let (base, paths) = base_and_paths();
+        let mp4_header = b"\x00\x00\x00\x10ftypmp42\x00\x00\x00\x00";
+        let webm_header = b"\x1a\x45\xdf\xa3\x87\x42\x82\x84webm";
+        for (extension, mime, bytes) in [
+            ("mp4", "video/mp4", mp4_header.as_slice()),
+            ("webm", "video/webm", webm_header.as_slice()),
+        ] {
+            let imported = import_asset(&paths, extension, bytes).unwrap();
+            assert_eq!(imported.mime, mime);
+            assert_eq!(read_asset(&paths, &imported.asset_id).unwrap(), bytes);
+            let background = AppearanceSettings {
+                background_asset: Some(imported.asset_id.clone()),
+                ..AppearanceSettings::default()
+            };
+            assert!(background.validate().is_ok());
+            assert_eq!(prune_unused(&paths, &background).unwrap(), 0);
+            let mascot = AppearanceSettings {
+                mascot_asset: Some(imported.asset_id),
+                ..AppearanceSettings::default()
+            };
+            assert!(mascot.validate().is_err());
+            fs::remove_dir_all(&paths.appearance_dir).unwrap();
+        }
+        assert!(import_asset(&paths, "mp4", webm_header).is_err());
+        assert!(import_asset(&paths, "webm", mp4_header).is_err());
         fs::remove_dir_all(base).unwrap();
     }
 

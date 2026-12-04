@@ -140,7 +140,7 @@ fn verify_no_winws() -> Result<(), AppError> {
     })?;
     if let Some(process) = snapshot.processes.first() {
         return Err(driver_error(
-            "Работающий winws.exe мешает безопасной остановке WinDivert.",
+            "Работающий процесс zapret мешает безопасной остановке WinDivert.",
             format!(
                 "PID {}: {}",
                 process.pid,

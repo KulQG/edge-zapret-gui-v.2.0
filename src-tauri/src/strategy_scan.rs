@@ -393,6 +393,7 @@ fn validate_request(request: &ScanRequest) -> Result<Vec<String>, AppError> {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
         || request.strategy_ids.is_empty()
         || request.strategy_ids.len() > MAX_STRATEGIES
+        || request.strategy_ids.iter().any(|id| !is_alt_strategy(id))
     {
         return Err(scan_error(
             "scan_request_invalid",
@@ -411,12 +412,9 @@ fn validate_request(request: &ScanRequest) -> Result<Vec<String>, AppError> {
                 "Стратегия выбрана повторно.",
             ));
         }
-        let base_id = id.strip_suffix(crate::strategy::WARP_SUFFIX).unwrap_or(id);
         let _item = found
             .iter()
-            .find(|item| {
-                item.summary.id == base_id && item.summary.supported && is_alt_strategy(base_id)
-            })
+            .find(|item| item.summary.id == *id && item.summary.supported)
             .ok_or_else(|| {
                 scan_error("scan_strategy_invalid", "Выбранная стратегия недоступна.")
             })?;
@@ -814,6 +812,7 @@ mod tests {
         assert!(!is_alt_strategy("general (EXP)"));
         assert!(!is_alt_strategy("general (FAKE TLS AUTO)"));
         assert!(!is_alt_strategy("general (NOTALT2)"));
+        assert!(!is_alt_strategy("general (ALT13) (WARP TEST)"));
     }
 
     #[test]

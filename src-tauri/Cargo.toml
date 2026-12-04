@@ -1,6 +1,6 @@
 [package]
 name = "zapret-gui"
-version = "0.1.0"
+version = "2.0.0"
 description = "Windows GUI controller for zapret"
 authors = ["Zapret GUI contributors"]
 edition = "2021"
@@ -38,6 +38,7 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_System_SystemServices",
     "Win32_Networking_WinHttp",
     "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",
     "Win32_System_LibraryLoader",
     "Win32_System_JobObjects",

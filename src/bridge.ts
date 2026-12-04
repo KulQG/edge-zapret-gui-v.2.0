@@ -17,6 +17,16 @@ export interface EngineUpdateResult {
   cleanupWarning: AppError | null
 }
 
+export interface GuiUpdateOffer {
+  version: string
+  sha256: string
+}
+
+export interface DownloadedInstaller {
+  path: string
+  explorerOpened: boolean
+}
+
 export type ComponentState = 'running' | 'stopped' | 'pending' | 'error' | 'unknown' | 'missing'
 
 export interface DiagnosticsSnapshot {
@@ -185,6 +195,10 @@ export function getConfig(): Promise<AppConfig> {
   return invoke<AppConfig>('get_config')
 }
 
+export function getInstallationOptions(): Promise<{ videoBackground: boolean }> {
+  return invoke('get_installation_options')
+}
+
 export function saveAppearance(settings: AppearanceSettings): Promise<AppConfig> {
   return invoke<AppConfig>('save_appearance', { settings })
 }
@@ -229,6 +243,14 @@ export function rollbackEngine(operationId: string): Promise<EngineUpdateResult>
 
 export function getRollbackAvailable(): Promise<boolean> {
   return invoke<boolean>('get_rollback_available')
+}
+
+export function checkGuiUpdate(): Promise<GuiUpdateOffer | null> {
+  return invoke('check_gui_update')
+}
+
+export function downloadGuiUpdate(offer: GuiUpdateOffer): Promise<DownloadedInstaller> {
+  return invoke('download_gui_update', { ...offer })
 }
 
 export function openServiceConsole(): Promise<void> {

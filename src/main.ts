@@ -11,8 +11,8 @@ import saveIcon from './assets/icons/save.svg?raw'
 import closeIcon from './assets/icons/x.svg?raw'
 import alertIcon from './assets/icons/circle-alert.svg?raw'
 import checkIcon from './assets/icons/circle-check.svg?raw'
-import { cancelStrategyScan, checkCurrentStrategy, getConfig, getDiagnostics, getManualStatus, getRollbackAvailable, getStrategies, getStrategyScanState, importAppearanceAsset, openServiceConsole, readAppearanceAsset, recoverStrategyScan, rollbackEngine, saveAppearance, selectStrategy, startManual, startStrategyScan, stopManual, toAppError, updateEngine } from './bridge'
-import type { AppearanceSettings, AppConfig, AppError, DiagnosticsSnapshot, EngineUpdateProgress, ManualSnapshot, ScanCheck, ScanProgress, ScanScope, ScanStrategyResult, StrategyInfo } from './bridge'
+import { cancelStrategyScan, checkCurrentStrategy, checkGuiUpdate, downloadGuiUpdate, getConfig, getDiagnostics, getInstallationOptions, getManualStatus, getRollbackAvailable, getStrategies, getStrategyScanState, importAppearanceAsset, openServiceConsole, readAppearanceAsset, recoverStrategyScan, rollbackEngine, saveAppearance, selectStrategy, startManual, startStrategyScan, stopManual, toAppError, updateEngine } from './bridge'
+import type { AppearanceSettings, AppConfig, AppError, DiagnosticsSnapshot, EngineUpdateProgress, GuiUpdateOffer, ManualSnapshot, ScanCheck, ScanProgress, ScanScope, ScanStrategyResult, StrategyInfo } from './bridge'
 
 type PageId = 'home' | 'tests' | 'appearance'
 let currentPage: PageId = 'home'
@@ -29,6 +29,8 @@ let appearanceAssetError: string | null = null
 let appearanceAssetUrls = new Map<string, string>()
 let appearanceAssetLoads = new Map<string, Promise<string>>()
 let appearanceLoadSequence = 0
+let videoBackgroundEnabled = false
+let backgroundPreviewIsVideo = false
 let backgroundPreviewUrl: string | null = null
 let strategies: StrategyInfo[] | null = null
 let strategiesError: AppError | null = null
@@ -44,6 +46,10 @@ let serviceConsoleBusy = false
 let updateBusy = false
 let updateError: AppError | null = null
 let updateProgress: EngineUpdateProgress | null = null
+let guiUpdateOffer: GuiUpdateOffer | null = null
+let guiUpdateBusy = false
+let guiUpdateMessage = ''
+let guiUpdateError: AppError | null = null
 let updateFinished: string | null = null
 let updateCleanupWarning: AppError | null = null
 let rollbackAvailable = false
@@ -51,7 +57,7 @@ let deferredHomeRender = false
 let scanScope: ScanScope = 'both'
 let scanAllStrategies = true
 let scanSelectedIds = new Set<string>()
-let scanFastMode = false
+let scanFastMode = true
 let scanProgress: ScanProgress | null = null
 let scanBusy = false
 let scanCancelBusy = false
@@ -104,7 +110,31 @@ function appearanceIsDirty(): boolean {
 
 function appearanceMime(assetId: string): string {
   const extension = assetId.split('.').at(-1)?.toLowerCase()
+  if (extension === 'mp4' || extension === 'webm') return `video/${extension}`
   return extension === 'png' ? 'image/png' : extension === 'webp' ? 'image/webp' : 'image/jpeg'
+}
+
+function validateVideoPlayback(file: File, extension: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(new Blob([file], { type: appearanceMime(extension) }))
+    const video = document.createElement('video')
+    const timeout = window.setTimeout(() => finish(false), 8000)
+    function finish(valid: boolean): void {
+      window.clearTimeout(timeout)
+      video.onloadeddata = null
+      video.onerror = null
+      video.removeAttribute('src')
+      video.load()
+      URL.revokeObjectURL(url)
+      if (valid) resolve()
+      else reject({ message: 'Не удалось воспроизвести видео.', action: 'Выберите MP4 (H.264) или WebM с видеодорожкой.' })
+    }
+    video.onloadeddata = () => finish(video.videoWidth > 0 && Number.isFinite(video.duration) && video.duration > 0)
+    video.onerror = () => finish(false)
+    video.preload = 'auto'
+    video.muted = true
+    video.src = url
+  })
 }
 
 async function getAppearanceAssetUrl(assetId: string): Promise<string> {
@@ -133,7 +163,8 @@ function revokeUnusedAppearanceUrls(): void {
 function applyAppearancePreview(backgroundUrl = backgroundPreviewUrl): void {
   const settings = appearanceDraft ?? config?.appearance ?? defaultAppearance
   const root = document.documentElement.style
-  const imageUrl = backgroundUrl ?? defaultBackground
+  const videoUrl = backgroundPreviewIsVideo ? backgroundUrl : null
+  const imageUrl = (videoUrl ? null : backgroundUrl) ?? defaultBackground
   root.setProperty('--appearance-bg-url', `url("${imageUrl}")`)
   root.setProperty('--appearance-bg-opacity', String(settings.backgroundOpacity / 100))
   root.setProperty('--appearance-bg-blur', `${settings.backgroundBlur}px`)
@@ -145,16 +176,39 @@ function applyAppearancePreview(backgroundUrl = backgroundPreviewUrl): void {
   document.querySelectorAll<HTMLElement>('.appearance-preview').forEach((preview) => {
     preview.style.setProperty('--preview-bg-url', `url("${imageUrl}")`)
   })
+  document.querySelectorAll<HTMLVideoElement>('.appearance-video').forEach((video) => {
+    const inPreview = video.parentElement?.classList.contains('appearance-preview')
+    const source = inPreview === (currentPage === 'appearance') ? videoUrl : null
+    if (video.getAttribute('src') === source) return
+    video.hidden = true
+    if (source) {
+      video.muted = true
+      video.onloadeddata = () => { video.hidden = false }
+      video.onerror = () => {
+        video.hidden = true
+        appearanceAssetError = 'Видео не воспроизводится в WebView.'
+        updateAppearanceAssetErrorUi()
+      }
+      video.src = source
+    } else {
+      video.onloadeddata = null
+      video.onerror = null
+      video.removeAttribute('src')
+      video.load()
+    }
+  })
 }
 
 async function loadAppearanceAssets(settings: AppearanceSettings): Promise<void> {
   const sequence = ++appearanceLoadSequence
-  const backgroundPromise = settings.backgroundAsset
+  const isVideo = !!settings.backgroundAsset && appearanceMime(settings.backgroundAsset).startsWith('video/')
+  const backgroundPromise = settings.backgroundAsset && (!isVideo || videoBackgroundEnabled)
     ? getAppearanceAssetUrl(settings.backgroundAsset).then((url) => ({ url, error: null as string | null })).catch((error) => ({ url: null, error: toAppError(error).message }))
     : Promise.resolve({ url: null, error: null as string | null })
   const backgroundResult = await backgroundPromise
   if (sequence !== appearanceLoadSequence) return
   backgroundPreviewUrl = backgroundResult.url
+  backgroundPreviewIsVideo = isVideo && !!backgroundResult.url
   appearanceAssetError = backgroundResult.error
   applyAppearancePreview(backgroundPreviewUrl)
   revokeUnusedAppearanceUrls()
@@ -184,7 +238,7 @@ function strategyById(id: string | null | undefined): StrategyInfo | undefined {
 }
 
 function altStrategies(): StrategyInfo[] {
-  return strategies?.filter((item) => item.supported && /\bALT\d*\b/i.test(item.id)) ?? []
+  return strategies?.filter((item) => item.supported && /[ (]ALT\d*\)$/i.test(item.id)) ?? []
 }
 
 function manualConflict(): string | null {
@@ -195,7 +249,7 @@ function manualConflict(): string | null {
   if (diagnostics.winDivert.state === 'running' && !diagnostics.winDivert.managed) return 'Обнаружен сторонний WinDivert. Запуск заблокирован.'
   if (diagnostics.winDivert.error || ['pending', 'unknown', 'error'].includes(diagnostics.winDivert.state)) return 'Не удалось проверить WinDivert. Запуск заблокирован.'
   const ownPid = manualSnapshot?.status.running ? manualSnapshot.status.pid : null
-  if (diagnostics.processes.some((process) => process.pid !== ownPid)) return 'Обнаружен другой winws.exe. Приложение не будет его останавливать.'
+  if (diagnostics.processes.some((process) => process.pid !== ownPid)) return 'Обнаружен другой процесс zapret. Приложение не будет его останавливать.'
   return null
 }
 
@@ -205,7 +259,7 @@ app.innerHTML = `<div class="app-shell">
   <header class="topbar">
     <nav class="nav-list" aria-label="Разделы приложения"><button class="nav-item active" type="button" data-page="home" aria-current="page">Главная</button><button class="nav-item" type="button" data-page="tests" aria-current="false">Тесты ALT</button><button class="nav-item" type="button" data-page="appearance" aria-current="false">Оформление</button></nav>
   </header>
-  <main class="main-panel"><div id="page-content" class="page-content"></div></main>
+  <main class="main-panel"><video class="appearance-video" autoplay muted loop playsinline hidden aria-hidden="true"></video><div id="page-content" class="page-content"></div></main>
 </div>`
 const content = document.querySelector<HTMLDivElement>('#page-content')
 if (!content) throw new Error('Application layout is incomplete')
@@ -235,8 +289,9 @@ function renderHome(): string {
           <button class="action-button ${running ? 'danger-button' : 'primary-button'}" type="button" data-manual-action="${running ? 'stop' : 'start'}" ${manualBusy || updateBusy || scanBusy || scanCurrentBusy || (!running && (!selected?.supported || !!conflict)) ? 'disabled' : ''}>${icon('power')}<span>${manualBusy ? 'Подождите…' : running ? 'Остановить' : 'Запустить'}</span></button>
           <button class="action-button icon-button update-action" id="update-engine" type="button" title="${escapeHtml(updateTitle || (diagnostics?.engine.installed ? 'Обновить' : 'Установить'))}" aria-label="${diagnostics?.engine.installed ? 'Обновить' : 'Установить'}" ${updateDisabled ? 'disabled' : ''}>${icon('refresh')}</button>
         </div>
-        <p>WARP: выберите «+ WARP (TEST)», запустите стратегию, затем подключите WARP. Обычный вариант отключает дополнительный фильтр после перезапуска стратегии.</p>
-        <div class="secondary-actions">${rollbackAvailable ? `<button class="quiet-button" id="rollback-engine" type="button" ${updateDisabled ? 'disabled' : ''}>${icon('rollback')}<span>Откат</span></button>` : ''}<button class="quiet-button" id="open-service-console" type="button" title="Открыть официальный service.bat с запросом UAC" ${serviceConsoleBusy || updateBusy || manualBusy || scanBusy || scanCurrentBusy ? 'disabled' : ''}>${icon('terminal')}<span>Консоль</span></button></div>
+        <div class="secondary-actions">${rollbackAvailable ? `<button class="quiet-button" id="rollback-engine" type="button" ${updateDisabled ? 'disabled' : ''}>${icon('rollback')}<span>Откат</span></button>` : ''}<button class="quiet-button" id="open-service-console" type="button" title="Открыть официальный service.bat с запросом UAC" ${serviceConsoleBusy || updateBusy || manualBusy || scanBusy || scanCurrentBusy ? 'disabled' : ''}>${icon('terminal')}<span>Консоль</span></button><button class="quiet-button" id="update-gui" type="button" ${guiUpdateBusy || updateBusy || scanBusy || scanCurrentBusy || scanRecoveryPending || manualBusy ? 'disabled' : ''}>${icon('refresh')}<span>${guiUpdateBusy ? guiUpdateOffer ? 'Скачиваем…' : 'Проверяем…' : guiUpdateOffer ? `Скачать GUI ${escapeHtml(guiUpdateOffer.version)}` : 'Обновление GUI'}</span></button></div>
+        <p class="gui-update-status" role="status" ${guiUpdateMessage ? '' : 'hidden'}>${escapeHtml(guiUpdateMessage)}</p>
+        ${guiUpdateError ? errorMarkup(guiUpdateError) : ''}
         ${conflict ? `<p class="inline-warning" role="status">${escapeHtml(conflict)}</p>` : ''}${strategiesError ? errorMarkup(strategiesError) : ''}${manualStatusError ? errorMarkup(manualStatusError) : ''}${manualActionError ? errorMarkup(manualActionError) : ''}${serviceConsoleError ? errorMarkup(serviceConsoleError) : ''}
       </div>
     </div>
@@ -283,23 +338,24 @@ function renderAppearance(): string {
   }
   const draft = appearanceDraft
   const dirty = appearanceIsDirty()
-  const backgroundName = draft.backgroundAsset ? 'Своё изображение' : 'Базовое изображение'
+  const videoSelected = !!draft.backgroundAsset && appearanceMime(draft.backgroundAsset).startsWith('video/')
+  const backgroundName = videoSelected && videoBackgroundEnabled ? 'Своё видео' : draft.backgroundAsset && !videoSelected ? 'Своё изображение' : 'Базовое изображение'
   const backgroundStatus = appearanceAssetError
     ? `Не удалось открыть сохранённый фон: ${escapeHtml(appearanceAssetError)} Настройки не изменены; проверьте журнал или выберите файл повторно.`
     : ''
   return `<section class="subpage appearance-page">
-    <div class="subpage-hero"><h2>Фон</h2><span class="appearance-local-note">Изображение хранится на этом компьютере</span></div>
+    <div class="subpage-hero"><h2>Фон</h2><span class="appearance-local-note">Фон хранится на этом компьютере</span></div>
     ${appearanceError ? errorMarkup(appearanceError) : ''}
     <div class="appearance-layout">
       <article class="diagnostic-card appearance-preview-card"><div class="diagnostic-card-title"><h2>Предпросмотр</h2>${help('Фон главного экрана. Изменения видны до сохранения.')}</div>
-        <div class="appearance-preview"><div class="appearance-preview-overlay"></div><div class="appearance-preview-copy"><strong>ZAPRET</strong></div><div class="appearance-preview-controls" aria-hidden="true"><span></span><div><i></i><i></i><i></i></div></div></div>
-        <div class="appearance-preview-status"><div><span>Изображение</span><strong>${escapeHtml(backgroundName)}</strong></div></div><p id="appearance-background-error" class="appearance-asset-error" role="alert" ${backgroundStatus ? '' : 'hidden'}>${backgroundStatus}</p>
+        <div class="appearance-preview"><video class="appearance-video" autoplay muted loop playsinline hidden aria-hidden="true"></video><div class="appearance-preview-overlay"></div><div class="appearance-preview-copy"><strong>ZAPRET</strong></div><div class="appearance-preview-controls" aria-hidden="true"><span></span><div><i></i><i></i><i></i></div></div></div>
+        <div class="appearance-preview-status"><div><span>Файл фона</span><strong>${escapeHtml(backgroundName)}</strong></div></div><p id="appearance-background-error" class="appearance-asset-error" role="alert" ${backgroundStatus ? '' : 'hidden'}>${backgroundStatus}</p>
       </article>
       <div class="appearance-settings">
-      <article class="diagnostic-card appearance-assets-card"><div class="diagnostic-card-title"><h2>Изображение</h2>${help('Выбранный фон копируется в локальные данные приложения. Сохраните оформление, чтобы закрепить изменение.')}</div>
-        <div class="appearance-file-field"><button class="action-button" type="button" data-appearance-choose="background" ${appearanceBusy ? 'disabled' : ''}>${icon('image')}<span>Выбрать фон</span></button><input hidden type="file" accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp" data-appearance-file="background" /></div>
+      <article class="diagnostic-card appearance-assets-card"><div class="diagnostic-card-title"><h2>${videoBackgroundEnabled ? 'Изображение или видео' : 'Изображение'}</h2>${help('Выбранный фон копируется в локальные данные приложения. Сохраните оформление, чтобы закрепить изменение.')}</div>
+        <div class="appearance-file-field"><button class="action-button" type="button" data-appearance-choose="background" ${appearanceBusy ? 'disabled' : ''}>${icon('image')}<span>Выбрать фон</span></button><input hidden type="file" accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp${videoBackgroundEnabled ? ',video/mp4,video/webm,.mp4,.webm' : ''}" data-appearance-file="background" /></div>
         <button class="text-action-button" type="button" data-appearance-action="reset-background" ${appearanceBusy || !backgroundNeedsReset(draft) ? 'disabled' : ''}>${icon('rollback')}<span>Вернуть базовый фон</span></button>
-        <p class="diagnostic-note appearance-limits">PNG, JPEG или WebP · до 8 МиБ.</p>
+        <p class="diagnostic-note appearance-limits">PNG, JPEG или WebP · до 8 МиБ.${videoBackgroundEnabled ? ' MP4 или WebM · до 32 МиБ.' : ''}</p>
       </article>
       <div class="appearance-controls-grid">
       <article class="diagnostic-card"><div class="diagnostic-card-title"><h2>Настройки фона</h2>${help('Масштаб и положение меняют композицию; прозрачность, размытие и затемнение помогают читать интерфейс.')}</div>
@@ -516,7 +572,8 @@ async function refreshConfig(): Promise<void> {
   configError = null
   renderCurrentPage()
   try {
-    const refreshedConfig = await getConfig()
+    const [refreshedConfig, options] = await Promise.all([getConfig(), getInstallationOptions()])
+    videoBackgroundEnabled = options.videoBackground
     const preserveAppearanceDraft = !!appearanceDraft && appearanceIsDirty()
     config = refreshedConfig
     if (!selectedStrategyId) selectedStrategyId = config.selectedStrategy
@@ -635,6 +692,34 @@ async function runServiceConsole(): Promise<void> {
   try { await openServiceConsole() }
   catch (error) { serviceConsoleError = toAppError(error) }
   finally { serviceConsoleBusy = false; renderCurrentPage() }
+}
+
+async function runGuiUpdate(): Promise<void> {
+  if (guiUpdateBusy || updateBusy || scanBusy || scanCurrentBusy || scanRecoveryPending || manualBusy) return
+  guiUpdateBusy = true
+  guiUpdateMessage = ''
+  guiUpdateError = null
+  renderCurrentPage()
+  try {
+    if (guiUpdateOffer) {
+      const installer = await downloadGuiUpdate(guiUpdateOffer)
+      guiUpdateOffer = null
+      guiUpdateMessage = installer.explorerOpened
+        ? 'Установщик выделен в Проводнике. Закройте ZAPRET GUI и запустите скачанный файл.'
+        : `Закройте ZAPRET GUI и запустите установщик: ${installer.path}`
+    } else {
+      guiUpdateOffer = await checkGuiUpdate()
+      guiUpdateMessage = guiUpdateOffer
+        ? 'Найдена новая версия. Скачайте установщик для обновления.'
+        : 'Более новой версии GUI в GitHub Releases пока нет.'
+    }
+  } catch (error) {
+    guiUpdateError = toAppError(error)
+    if (guiUpdateError.code === 'gui_update_offer_changed') guiUpdateOffer = null
+  } finally {
+    guiUpdateBusy = false
+    renderCurrentPage()
+  }
 }
 
 function selectPage(id: PageId): void {
@@ -784,26 +869,30 @@ async function runScanRecovery(): Promise<void> {
 
 async function importAppearanceFile(file: File): Promise<void> {
   if (!appearanceDraft || appearanceBusy) return
-  const maxBytes = 8 * 1024 * 1024
   const extension = file.name.split('.').at(-1)?.toLowerCase() ?? ''
+  const isVideo = extension === 'mp4' || extension === 'webm'
+  const maxMiB = isVideo ? 32 : 8
+  const formats = videoBackgroundEnabled ? 'PNG, JPEG, WebP, MP4 или WebM' : 'PNG, JPEG или WebP'
   const allowedMime: Record<string, string[]> = {
     png: ['image/png'],
     jpg: ['image/jpeg', 'image/jpg'],
     jpeg: ['image/jpeg', 'image/jpg'],
-    webp: ['image/webp']
+    webp: ['image/webp'],
+    mp4: ['video/mp4'],
+    webm: ['video/webm']
   }
-  if (!Object.hasOwn(allowedMime, extension)) {
-    appearanceError = { message: 'Этот формат изображения не поддерживается.', action: 'Выберите PNG, JPEG или WebP.' }
+  if (!Object.hasOwn(allowedMime, extension) || (isVideo && !videoBackgroundEnabled)) {
+    appearanceError = { message: 'Этот формат фона недоступен.', action: `Выберите ${formats}.` }
     renderCurrentPage()
     return
   }
   if (file.type && !allowedMime[extension].includes(file.type.toLowerCase())) {
-    appearanceError = { message: 'Расширение файла не совпадает с его типом.', action: 'Выберите корректный PNG, JPEG или WebP файл.' }
+    appearanceError = { message: 'Расширение файла не совпадает с его типом.', action: `Выберите корректный файл ${formats}.` }
     renderCurrentPage()
     return
   }
-  if (file.size === 0 || file.size > maxBytes) {
-    appearanceError = { message: 'Размер файла должен быть больше нуля и не превышать 8 МиБ.', action: 'Выберите изображение меньшего размера.' }
+  if (file.size === 0 || file.size > maxMiB * 1024 * 1024) {
+    appearanceError = { message: `Размер файла должен быть больше нуля и не превышать ${maxMiB} МиБ.`, action: 'Выберите файл меньшего размера.' }
     renderCurrentPage()
     return
   }
@@ -812,12 +901,13 @@ async function importAppearanceFile(file: File): Promise<void> {
   appearanceMessage = null
   renderCurrentPage()
   try {
+    if (isVideo) await validateVideoPlayback(file, extension)
     const bytes = new Uint8Array(await file.arrayBuffer())
     const imported = await importAppearanceAsset(bytes, extension)
     appearanceDraft = { ...appearanceDraft, backgroundAsset: imported.assetId }
     appearanceAssetError = null
     await loadAppearanceAssets(appearanceDraft)
-    appearanceMessage = 'Файл скопирован локально. Нажмите «Сохранить оформление», чтобы закрепить изменения.'
+    appearanceMessage = 'Файл скопирован локально. Нажмите «Сохранить», чтобы закрепить изменения.'
   } catch (error) {
     appearanceError = toAppError(error)
   } finally {
@@ -908,6 +998,7 @@ content.addEventListener('click', (event) => {
   const manual = target.closest<HTMLButtonElement>('[data-manual-action]')?.dataset.manualAction
   if (manual === 'start' || manual === 'stop') void runManualAction(manual)
   if (target.closest('#update-engine')) void runEngineUpdate()
+  if (target.closest('#update-gui')) void runGuiUpdate()
   if (target.closest('#rollback-engine')) void runEngineUpdate(true)
   if (target.closest('#open-service-console')) void runServiceConsole()
   const scanAction = target.closest<HTMLButtonElement>('[data-scan-action]')?.dataset.scanAction

@@ -4,6 +4,7 @@ fn main() {
         tauri_build::AppManifest::new().commands(&[
             "get_diagnostics",
             "get_config",
+            "get_installation_options",
             "save_appearance",
             "import_appearance_asset",
             "read_appearance_asset",
@@ -20,6 +21,8 @@ fn main() {
             "update_engine",
             "rollback_engine",
             "get_rollback_available",
+            "check_gui_update",
+            "download_gui_update",
             "open_service_console",
         ]),
     ))

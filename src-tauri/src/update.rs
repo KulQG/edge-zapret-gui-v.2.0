@@ -92,7 +92,6 @@ pub fn validate_staged_engine(
     }
 
     let required_files = [
-        canonical.join("bin").join("winws.exe"),
         canonical.join("bin").join("WinDivert.dll"),
         canonical.join("service.bat"),
     ];
@@ -120,6 +119,13 @@ pub fn validate_staged_engine(
         ));
     }
 
+    strategy::engine_executable(&canonical).map_err(|detail| {
+        update_error(
+            "update_stage_invalid",
+            "Не удалось проверить исполняемый файл движка.",
+            detail,
+        )
+    })?;
     let discovered = strategy::discover_strategies(&canonical).map_err(|error| {
         update_error(
             "update_strategy_discovery_failed",
@@ -135,18 +141,18 @@ pub fn validate_staged_engine(
         ));
     }
     if let Some(required) = required_strategy {
-        let required = required
-            .strip_suffix(strategy::WARP_SUFFIX)
-            .unwrap_or(required);
         let found = discovered
             .iter()
-            .any(|entry| entry.summary.id == required && entry.summary.supported);
+            .any(|entry| entry.plan_for_id(required).is_some());
         if !found {
-            return Err(update_error(
+            return Err(AppError::new(
                 "update_required_strategy_missing",
-                "Нельзя восстановить выбранную стратегию после обновления.",
-                format!("Файл стратегии «{required}» отсутствует или недоступен в новой версии."),
-            ));
+                "Нельзя сохранить выбранную стратегию при смене версии.",
+                "Остановите текущий запуск и выберите стратегию, доступную в обеих версиях.",
+            )
+            .with_detail(format!(
+                "Стратегия «{required}» отсутствует или недоступна в целевой версии."
+            )));
         }
     }
     Ok(())
@@ -1324,7 +1330,7 @@ mod tests {
             fs::write(root.join(".service/version.txt"), "1.10.3\n").unwrap();
             fs::write(
                 root.join("general (ALT13).bat"),
-                "@echo off\r\nstart \"zapret: %~n0\" /min \"%BIN%winws.exe\" --wf-tcp=80,443,%GameFilterTCP%\r\n",
+                "@echo off\r\nstart \"zapret: %~n0\" /min \"%BIN%winws.exe\" --wf-udp=443,%GameFilterUDP% ^\r\n--filter-udp=443 --new\r\n",
             )
             .unwrap();
             root
@@ -1340,6 +1346,36 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn stages_zapret2_for_an_existing_strategy_and_keeps_legacy_rollback() {
+        let fixture = Fixture::new();
+        let current = fixture.valid_engine("current");
+        let stage = fixture.valid_engine("stage");
+        let rollback = fixture.engine("rollback");
+        fs::remove_file(stage.join("bin/winws.exe")).unwrap();
+        fs::write(stage.join("bin/winws2.exe"), b"placeholder").unwrap();
+        fs::write(stage.join("general (ALT13).bat"), b"start winws2.exe").unwrap();
+
+        validate_staged_engine(&stage, Some("general (ALT13)")).unwrap();
+        let warp = format!("general (ALT13){}", strategy::WARP_SUFFIX);
+        assert!(validate_staged_engine(&stage, Some(&warp)).is_err());
+        validate_staged_engine(&current, Some(&warp)).unwrap();
+        fs::write(
+            stage.join("general (ALT13).bat"),
+            "start winws2 --wf-udp-out=443,%GameFilterUDP% ^\n--lua-init=@\"%LUA%zapret-antidpi.lua\" ^\n--filter-udp=443",
+        )
+        .unwrap();
+        validate_staged_engine(&stage, Some(&warp)).unwrap();
+
+        promote_engine(&stage, &current, &rollback).unwrap();
+        let plans = strategy::discover_strategies(&current).unwrap();
+        let plan = plans[0].plan_for_id("general (ALT13)").unwrap();
+        assert!(plan.executable_path.ends_with("bin/winws2.exe"));
+        validate_staged_engine(&rollback, Some("general (ALT13)")).unwrap();
+        fs::write(current.join("bin/winws.exe"), b"placeholder").unwrap();
+        assert!(validate_staged_engine(&current, None).is_err());
     }
 
     #[test]
