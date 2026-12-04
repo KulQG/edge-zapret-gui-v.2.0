@@ -18,6 +18,8 @@ The **Тесты ALT** page checks the currently running app-owned strategy with
 
 A scan uses one normal UAC request, stops a previously running app-owned strategy, tests candidates sequentially, then restores the original strategy or stopped state. It never runs the upstream test script, which can stop unrelated `winws.exe` processes. If a scan is interrupted, a protected journal blocks new operations until recovery is attempted from the Tests page. Ambiguous process identity blocks automatic stopping. **Full scan, cancellation, and recovery acceptance in the installed app remain open.** Test without VPN to assess the bypass.
 
+Both ALT test modes ignore curl configuration files and proxy settings inherited by curl. Traffic still follows Windows routing, including system VPN and TUN routes.
+
 ## Engine update and rollback
 
 Update downloads an official release ZIP, checks its source, published digest when available, size and archive paths, and stages/validates it before stopping the current mode. Validation uses files shipped in the archive; the official BAT creates runtime `*-user.txt` files when needed. A first installation leaves the engine stopped. An update snapshots the prior mode and strategy, swaps the staged release, and restarts a previously running app-owned BAT strategy. A previously stopped mode stays stopped. The previous release is retained for the user rollback control. Failed replacement or restart attempts to restore the former release and mode. An installed zapret service blocks update before download because safe service restoration is not implemented.
