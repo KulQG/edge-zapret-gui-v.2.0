@@ -1,6 +1,6 @@
 //! Elevated execution of an official strategy BAT on the normal desktop.
 //! Only a strategy ID crosses IPC. A protected receipt records the exact
-//! `winws.exe` child so closing the GUI never stops the engine.
+//! child process so closing the GUI never stops the engine.
 
 use crate::error::AppError;
 use crate::process::{ProcessState, ProcessStatus};
@@ -290,12 +290,36 @@ fn elevated_start(strategy_id: &str) -> Result<(Receipt, Option<AppError>), AppE
     let expected_winws = plan
         .executable_path
         .canonicalize()
-        .map_err(|error| os_detail("Файл winws.exe недоступен.", error))?;
+        .map_err(|error| os_detail("Исполняемый файл движка недоступен.", error))?;
     let batch_directory = plan
         .batch_path
         .parent()
         .ok_or_else(|| failure("Папка стратегии недоступна."))?;
-    let command = spawn_batch(&plan.batch_path, batch_directory)?;
+    let generated = if plan.warp {
+        let source =
+            fs::read_to_string(&plan.batch_path).map_err(|e| os_detail("Read strategy", e))?;
+        let content = plan.warp_batch(&source)?;
+        let path = batch_directory.join(format!(
+            "warp-test-{}.bat",
+            crate::service_helper::new_pipe_id()?
+        ));
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .map_err(|e| os_detail("Create WARP profile", e))?;
+        let generated = GeneratedBatch(path);
+        file.write_all(content.as_bytes())
+            .map_err(|e| os_detail("Write WARP profile", e))?;
+        Some(generated)
+    } else {
+        None
+    };
+    let batch = generated
+        .as_ref()
+        .map(|value| value.0.as_path())
+        .unwrap_or(&plan.batch_path);
+    let command = spawn_batch(batch, batch_directory)?;
     let cmd_pid = unsafe { GetProcessId(command.0) };
     let cmd_time = creation_time(command.0)?;
     let child = match await_child(cmd_pid, cmd_time, &expected_winws) {
@@ -317,7 +341,9 @@ fn elevated_start(strategy_id: &str) -> Result<(Receipt, Option<AppError>), AppE
     };
     let warning = hide_owned_console(&child, &receipt).err();
     if unsafe { WaitForSingleObject(child.0, 0) } != WAIT_TIMEOUT {
-        return Err(failure("winws.exe завершился до подтверждения запуска."));
+        return Err(failure(
+            "Процесс движка завершился до подтверждения запуска.",
+        ));
     }
     let mut receipt = receipt;
     receipt.console_hidden = warning.is_none();
@@ -356,7 +382,9 @@ fn elevated_stop() -> Result<Option<Receipt>, AppError> {
         return Err(os_failure());
     }
     if unsafe { WaitForSingleObject(process.0, STOP_WAIT.as_millis() as u32) } != WAIT_OBJECT_0 {
-        return Err(failure("winws.exe не подтвердил остановку за пять секунд."));
+        return Err(failure(
+            "Процесс движка не подтвердил остановку за пять секунд.",
+        ));
     }
     remove_receipt()?;
     Ok(Some(receipt))
@@ -485,7 +513,7 @@ fn await_child(cmd_pid: u32, cmd_time: u64, expected: &Path) -> Result<Handle, A
                     {
                         if found.is_some() {
                             return Err(failure(
-                                "BAT запустил несколько winws.exe; владение неоднозначно.",
+                                "BAT запустил несколько процессов движка; владение неоднозначно.",
                             ));
                         }
                         found = Some(handle);
@@ -499,7 +527,7 @@ fn await_child(cmd_pid: u32, cmd_time: u64, expected: &Path) -> Result<Handle, A
         }
         if Instant::now() >= deadline {
             return Err(failure(
-                "Официальный BAT не запустил подтверждённый winws.exe.",
+                "Официальный BAT не запустил подтверждённый процесс движка.",
             ));
         }
         thread::sleep(TICK);
@@ -534,7 +562,7 @@ fn hide_owned_console(process: &Handle, receipt: &Receipt) -> Result<(), AppErro
             })
             .collect();
         if owned.len() > 1 {
-            return Err(failure("У winws.exe найдено несколько окон консоли."));
+            return Err(failure("У процесса движка найдено несколько окон консоли."));
         }
         if let Some(hwnd) = owned.first().copied() {
             if unsafe { WaitForSingleObject(process.0, 0) } != WAIT_TIMEOUT
@@ -542,7 +570,7 @@ fn hide_owned_console(process: &Handle, receipt: &Receipt) -> Result<(), AppErro
                 || !same_path(&process_path(process.0)?, &receipt.executable_path)
             {
                 return Err(failure(
-                    "Личность winws.exe изменилась перед скрытием окна.",
+                    "Идентификаторы процесса движка изменились перед скрытием окна.",
                 ));
             }
             let mut owner = 0;
@@ -554,10 +582,10 @@ fn hide_owned_console(process: &Handle, receipt: &Receipt) -> Result<(), AppErro
             if unsafe { IsWindowVisible(hwnd) } == 0 {
                 return Ok(());
             }
-            return Err(failure("Не удалось скрыть консоль winws.exe."));
+            return Err(failure("Не удалось скрыть консоль движка."));
         }
         if Instant::now() >= deadline {
-            return Err(failure("Окно запущенного winws.exe не найдено."));
+            return Err(failure("Окно запущенного движка не найдено."));
         }
         thread::sleep(TICK);
     }
@@ -647,11 +675,9 @@ fn validate_receipt(receipt: &Receipt) -> Result<(), AppError> {
     }
     let root = crate::diagnostics::engine_dir()
         .map_err(|detail| failure("Папка движка недоступна.").with_detail(detail))?;
-    let expected = root
-        .join("bin")
-        .join("winws.exe")
-        .canonicalize()
-        .map_err(|error| os_detail("Не удалось проверить управляемый winws.exe.", error))?;
+    let expected = crate::strategy::engine_executable(&root).map_err(|detail| {
+        failure("Не удалось проверить исполняемый файл движка.").with_detail(detail)
+    })?;
     if !same_path(&receipt.executable_path, &expected) {
         return Err(failure(
             "Запись запуска указывает на другой исполняемый файл.",
@@ -728,7 +754,7 @@ fn running_status(receipt: &Receipt) -> ProcessStatus {
             None
         } else {
             Some(failure(
-                "Консоль winws.exe осталась видимой; стратегия продолжает работать.",
+                "Консоль движка осталась видимой; стратегия продолжает работать.",
             ))
         },
     }
@@ -962,5 +988,12 @@ mod tests {
             console_hidden: false,
         };
         assert!(validate_receipt(&receipt).is_err());
+    }
+}
+
+struct GeneratedBatch(PathBuf);
+impl Drop for GeneratedBatch {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
     }
 }

@@ -658,7 +658,7 @@ fn validate_processes(
             || owned.map(|value| value.pid) != Some(process.pid)
         {
             return Err(failure(
-                "Обнаружен процесс winws.exe, которым приложение не владеет.",
+                "Обнаружен процесс zapret, которым приложение не владеет.",
                 format!(
                     "PID {}. Приложение не завершает неизвестные процессы.",
                     process.pid
@@ -673,7 +673,7 @@ fn validate_processes(
             .any(|value| Some(value.pid) == owned.map(|value| value.pid))
     {
         return Err(failure(
-            "Управляемый winws.exe не найден в проверке процессов.",
+            "Управляемый процесс движка не найден в проверке процессов.",
             "Обновление остановлено.".into(),
         ));
     }
@@ -882,7 +882,7 @@ fn mutable_engine_file(folder: &str, name: &str) -> bool {
         ),
         "utils" => matches!(
             name.as_str(),
-            "game_filter.enabled" | "check_updates.enabled"
+            "game_filter.enabled" | "check_updates.enabled" | "youtube_ws.enabled"
         ),
         _ => false,
     }

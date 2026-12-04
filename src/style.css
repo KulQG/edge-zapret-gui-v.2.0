@@ -168,39 +168,45 @@ button:focus-visible, select:focus-visible, input:focus-visible, .help-tip:focus
   outline: 2px solid #81c5a0;
   outline-offset: 3px;
 }
-.app-shell { display: flex; flex-direction: column; }
+.app-shell { --header-height: 54px; position: relative; display: flex; flex-direction: column; }
 .topbar {
-  position: relative;
+  position: absolute;
+  inset: 0 0 auto;
   z-index: 2;
-  height: 54px;
-  min-height: 54px;
+  justify-content: center;
+  height: var(--header-height);
   padding: 0 32px;
-  border-bottom: 1px solid #ffffff16;
-  background: #17161de8;
-  color: #bdb4c5;
+  border: 0;
+  background: transparent;
   letter-spacing: normal;
+  pointer-events: none;
 }
-.nav-list { flex-direction: row; align-items: center; gap: 22px; height: 100%; }
+.nav-list { flex-direction: row; align-items: center; gap: 12px; height: 100%; }
 .nav-item {
   position: relative;
+  justify-content: center;
   width: auto;
-  min-height: 42px;
-  padding: 0 2px;
-  border: 0;
-  border-radius: 0;
-  color: #a9a3ae;
-  background: transparent;
-  font-size: 12px;
+  min-height: 36px;
+  padding: 0 17px;
+  border: 1px solid #f0eaf42e;
+  border-radius: 8px;
+  color: #f0edf2;
+  background: #17161d94;
+  backdrop-filter: blur(26px);
+  text-shadow: 0 1px 3px #100e15;
+  font-size: 13px;
   font-weight: 600;
-  transition: color .2s ease;
+  pointer-events: auto;
+  transition: background .2s ease, border-color .2s ease;
 }
-.nav-item:hover, .nav-item.active { color: #f0edf2; background: transparent; box-shadow: none; }
+.nav-item:hover { color: #fff; background: #292331c7; border-color: #e6d9eb65; }
+.nav-item.active { color: #fff; background: #25352fc7; border-color: #8dcaa88c; box-shadow: none; }
 .nav-item.active::after {
   content: '';
   position: absolute;
-  bottom: 1px;
-  left: 0;
-  right: 0;
+  bottom: 4px;
+  left: 14px;
+  right: 14px;
   height: 2px;
   border-radius: 2px;
   background: #8dcaa8;
@@ -306,14 +312,12 @@ button:focus-visible, select:focus-visible, input:focus-visible, .help-tip:focus
 }
 
 /* Shared frame for Home and Appearance. */
-.topbar { justify-content: center; border-bottom: 0; background: transparent; }
-.nav-list { justify-content: center; gap: 30px; }
-.main-panel { min-height: calc(100vh - 54px); background: #17161d; }
+.main-panel { min-height: 100vh; padding-top: var(--header-height); background: #17161d; }
 .main-panel.is-appearance::before { opacity: 0; }
 .main-panel.is-appearance::after { background: transparent; }
 .app-wordmark { position: relative; z-index: 1; display: grid; place-items: center; height: 150px; }
 .app-wordmark h1 { margin: 0; color: #f0eaf4; font: 400 clamp(68px, 8vw, 100px)/1 Hacked, 'Segoe UI', sans-serif; letter-spacing: 5px; }
-.page-content { height: calc(100vh - 54px); min-height: 0; max-height: none; padding: 0 clamp(28px, 5vw, 68px) 26px; }
+.page-content { height: calc(100vh - var(--header-height)); min-height: 0; max-height: none; padding: 0 clamp(28px, 5vw, 68px) 26px; }
 .minimal-home, .appearance-page { max-width: 1060px; margin: 0 auto; }
 .home-main { display: flex; justify-content: center; align-items: flex-start; min-height: min(440px, calc(100vh - 230px)); }
 .home-controls { position: relative; z-index: 3; width: min(100%, 650px); min-width: 0; padding: 35px 0 0; text-align: center; }
@@ -335,6 +339,7 @@ button:focus-visible, select:focus-visible, input:focus-visible, .help-tip:focus
 .icon-button:hover:not(:disabled) { border-color: #9bcaaa; background: #342b36; }
 .update-action { margin: 0; padding: 0; }
 .secondary-actions { display: flex; align-items: center; justify-content: center; gap: 24px; margin-top: 20px; }
+.gui-update-status { width: fit-content; max-width: 100%; margin: 10px auto 0; padding: 6px 10px; border-radius: 5px; background: #211d27ed; color: #e5dfe8; font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; user-select: text; }
 .quiet-button { min-height: 36px; padding: 6px 0; border: 0; background: transparent; color: #b7d5c0; font: 600 12px 'Segoe UI', sans-serif; cursor: pointer; transition: color .2s ease, transform .2s ease; }
 .quiet-button:hover:not(:disabled) { color: #e6f4e9; transform: translateY(-1px); }
 .quiet-button:disabled { opacity: .45; cursor: not-allowed; }

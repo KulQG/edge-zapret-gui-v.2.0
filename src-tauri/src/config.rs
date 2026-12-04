@@ -70,6 +70,12 @@ impl Default for AppearanceSettings {
 }
 
 impl AppearanceSettings {
+    pub(crate) fn background_image_asset(&self) -> Option<&str> {
+        self.background_asset
+            .as_deref()
+            .filter(|id| validate_asset_id(id))
+    }
+
     pub fn validate(&self) -> Result<(), AppError> {
         if self.background_opacity > 100
             || self.background_blur > 30
@@ -84,7 +90,7 @@ impl AppearanceSettings {
             || self
                 .background_asset
                 .as_deref()
-                .is_some_and(|id| !validate_asset_id(id))
+                .is_some_and(|id| !validate_asset_id(id) && !is_legacy_background_asset(id))
             || self
                 .mascot_asset
                 .as_deref()
@@ -101,11 +107,21 @@ pub fn validate_asset_id(id: &str) -> bool {
     let Some((hash, extension)) = id.rsplit_once('.') else {
         return false;
     };
+    is_asset_hash(hash) && matches!(extension, "png" | "jpg" | "webp")
+}
+
+// Keep previously saved background references readable so the remaining
+// settings survive switching between builds.
+fn is_legacy_background_asset(id: &str) -> bool {
+    id.rsplit_once('.')
+        .is_some_and(|(hash, extension)| is_asset_hash(hash) && matches!(extension, "mp4" | "webm"))
+}
+
+fn is_asset_hash(hash: &str) -> bool {
     hash.len() == 64
         && hash
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-        && matches!(extension, "png" | "jpg" | "webp")
 }
 
 impl Default for AppConfig {

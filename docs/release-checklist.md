@@ -32,6 +32,6 @@ This is a gate for the **specific installer being published**. Record its versio
 - [ ] Confirm GUI uninstall preserves ProgramData engine and LocalAppData user data. An installed zapret service must block uninstall with instructions for the visible official service console.
 - [ ] Resolve all failed or blocked acceptance scenarios; retest the final rebuilt installer.
 - [ ] Sign the final installer with Authenticode and verify publisher, certificate chain, and timestamp, or clearly label the build **unsigned**. Record the hash of the exact final file.
-- [ ] Do not advertise automatic **GUI** updates; no updater endpoint or signing key is configured. Document any remaining unverified Windows behavior in release notes.
+- [ ] Attach the verified x64 NSIS installer to the stable GUI release. Check **Обновление GUI** from an older build, including the download and SHA-256 verification. Run the downloaded installer after closing the GUI. Document remaining Windows acceptance gaps in the release notes.
 
 Running `winws.exe`, WinDivert, or an HTTP probe does not prove playback works without VPN. Do not mark the network acceptance boxes from process or connectivity checks alone.

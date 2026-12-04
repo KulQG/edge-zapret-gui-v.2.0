@@ -17,6 +17,16 @@ export interface EngineUpdateResult {
   cleanupWarning: AppError | null
 }
 
+export interface GuiUpdateOffer {
+  version: string
+  sha256: string
+}
+
+export interface DownloadedInstaller {
+  path: string
+  explorerOpened: boolean
+}
+
 export type ComponentState = 'running' | 'stopped' | 'pending' | 'error' | 'unknown' | 'missing'
 
 export interface DiagnosticsSnapshot {
@@ -229,6 +239,14 @@ export function rollbackEngine(operationId: string): Promise<EngineUpdateResult>
 
 export function getRollbackAvailable(): Promise<boolean> {
   return invoke<boolean>('get_rollback_available')
+}
+
+export function checkGuiUpdate(): Promise<GuiUpdateOffer | null> {
+  return invoke('check_gui_update')
+}
+
+export function downloadGuiUpdate(offer: GuiUpdateOffer): Promise<DownloadedInstaller> {
+  return invoke('download_gui_update', { ...offer })
 }
 
 export function openServiceConsole(): Promise<void> {

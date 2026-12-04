@@ -179,6 +179,7 @@ pub(crate) fn probe_one(
     let started = Instant::now();
     let child = Command::new(curl)
         .arg("--disable")
+        .args(["--noproxy", "*"])
         .arg("--head")
         .arg("--silent")
         .arg("--show-error")

@@ -1,5 +1,44 @@
 ; Fixed protected installation; no shell commands or automatic process termination.
 !define MUI_DIRECTORYPAGE_TEXT_TOP "Приложение устанавливается для всех пользователей в защищённую папку Program Files. Это необходимо для безопасных операций с правами администратора."
+!include nsDialogs.nsh
+
+!define ZAPRET_OPTIONS_KEY "Software\ZapretGui\Installer"
+Var ZapretWarpCheckbox
+Var ZapretOptions
+Var ZapretOptionsConfirmed
+
+Page custom ZapretOptionsPage ZapretOptionsLeave
+
+Function ZapretOptionsPage
+  Call SkipIfPassive
+  ${If} $ZapretOptionsConfirmed != 1
+    ReadRegDWORD $ZapretOptions HKLM64 "${ZAPRET_OPTIONS_KEY}" "Options"
+  ${EndIf}
+
+  nsDialogs::Create 1018
+  Pop $0
+  StrCmp $0 error 0 +2
+  Abort
+  !insertmacro MUI_HEADER_TEXT "Дополнительные возможности" "Выберите опции ZAPRET GUI"
+
+  ${NSD_CreateCheckbox} 0 7u 100% 14u "Добавить WARP-варианты в список ALT"
+  Pop $ZapretWarpCheckbox
+  IntOp $0 $ZapretOptions & 2
+  ${If} $0 = 2
+    ${NSD_Check} $ZapretWarpCheckbox
+  ${EndIf}
+  nsDialogs::Show
+FunctionEnd
+
+Function ZapretOptionsLeave
+  ; Update the WARP flag while preserving other installation flags.
+  IntOp $ZapretOptions $ZapretOptions & 0xFFFFFFFD
+  ${NSD_GetState} $ZapretWarpCheckbox $0
+  ${If} $0 = ${BST_CHECKED}
+    IntOp $ZapretOptions $ZapretOptions | 2
+  ${EndIf}
+  StrCpy $ZapretOptionsConfirmed 1
+FunctionEnd
 
 Function .onVerifyInstDir
   StrCmp $INSTDIR "$PROGRAMFILES64\ZAPRET GUI" valid
@@ -47,6 +86,20 @@ FunctionEnd
     MessageBox MB_OK|MB_ICONSTOP "Не удалось подготовить защищённую папку движка. Установка не завершена. Проверьте сообщение приложения и повторите установку."
     Abort
   ${EndIf}
+  ; A silent or passive reinstall keeps the previous choices.
+  ${If} $ZapretOptionsConfirmed = 1
+    ClearErrors
+    WriteRegDWORD HKLM64 "${ZAPRET_OPTIONS_KEY}" "Options" $ZapretOptions
+    ${If} ${Errors}
+      MessageBox MB_OK|MB_ICONSTOP "Не удалось записать дополнительные параметры установки."
+      Abort
+    ${EndIf}
+  ${EndIf}
+!macroend
+
+!macro NSIS_HOOK_POSTUNINSTALL
+  DeleteRegValue HKLM64 "${ZAPRET_OPTIONS_KEY}" "Options"
+  DeleteRegKey /ifempty HKLM64 "${ZAPRET_OPTIONS_KEY}"
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL

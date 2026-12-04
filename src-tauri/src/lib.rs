@@ -10,6 +10,7 @@ mod diagnostics;
 mod driver;
 mod engine_update;
 mod error;
+mod gui_update;
 mod installation;
 mod logging;
 mod manual_helper;
@@ -188,7 +189,23 @@ async fn get_strategies() -> Result<Vec<strategy::StrategySummary>, AppError> {
             Ok(_) => (),
         }
         let discovered = strategy::discover_strategies(&root)?;
-        Ok(discovered.into_iter().map(|item| item.summary).collect())
+        let warp_enabled = installation::warp_strategies_enabled();
+        let mut summaries = Vec::new();
+        for item in discovered {
+            let warp = item
+                .launch_plan
+                .as_ref()
+                .filter(|plan| warp_enabled && plan.supports_warp())
+                .map(|_| {
+                    let mut summary = item.summary.clone();
+                    summary.id.push_str(strategy::WARP_SUFFIX);
+                    summary.display_name.push_str(" + WARP (TEST)");
+                    summary
+                });
+            summaries.push(item.summary);
+            summaries.extend(warp);
+        }
+        Ok(summaries)
     })
     .await
     .map_err(|_| AppError::task_join())?
@@ -197,6 +214,7 @@ async fn get_strategies() -> Result<Vec<strategy::StrategySummary>, AppError> {
 #[tauri::command]
 async fn select_strategy(strategy_id: String) -> Result<(), AppError> {
     tauri::async_runtime::spawn_blocking(move || {
+        strategy::require_warp_option(&strategy_id)?;
         let plan = resolve_strategy(&strategy_id)?;
         let _write = CONFIG_WRITE_LOCK
             .lock()
@@ -221,8 +239,16 @@ async fn save_appearance(settings: config::AppearanceSettings) -> Result<AppConf
             .lock()
             .map_err(|_| AppError::config_write())?;
         let paths = DataPaths::discover()?;
-        appearance::verify_references(&paths, &settings)?;
         let mut current = config::load_config(&paths)?;
+        if settings.background_asset != current.appearance.background_asset
+            && settings
+                .background_asset
+                .as_deref()
+                .is_some_and(|id| !config::validate_asset_id(id))
+        {
+            return Err(AppError::config_invalid());
+        }
+        appearance::verify_references(&paths, &settings)?;
         current.appearance = settings;
         config::save_config(&paths, &current)?;
         // The configuration is durable before removing replaceable, unused copies.
@@ -310,6 +336,7 @@ async fn start_manual(
         if strategy_scan::pending_recovery()? {
             return Err(scan_recovery_pending());
         }
+        strategy::require_warp_option(&strategy_id)?;
         let plan = resolve_strategy(&strategy_id)?;
         check_manual_conflicts(None)?;
         let status = manager
@@ -383,6 +410,25 @@ async fn get_rollback_available() -> Result<bool, AppError> {
             return Ok(false);
         }
         update::retained_engine_rollback(&current).map(|path| path.is_some())
+    })
+    .await
+    .map_err(|_| AppError::task_join())?
+}
+
+#[tauri::command]
+async fn check_gui_update() -> Result<Option<gui_update::GuiUpdateOffer>, AppError> {
+    tauri::async_runtime::spawn_blocking(gui_update::check)
+        .await
+        .map_err(|_| AppError::task_join())?
+}
+
+#[tauri::command]
+async fn download_gui_update(
+    version: String,
+    sha256: String,
+) -> Result<gui_update::DownloadedInstaller, AppError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        gui_update::download(gui_update::GuiUpdateOffer { version, sha256 })
     })
     .await
     .map_err(|_| AppError::task_join())?
@@ -639,9 +685,14 @@ fn resolve_strategy(strategy_id: &str) -> Result<strategy::LaunchPlan, AppError>
         diagnostics::engine_dir().map_err(|detail| AppError::diagnostics().with_detail(detail))?;
     let strategies = strategy::discover_strategies(&root)?;
     strategies
-        .into_iter()
-        .find(|strategy| strategy.summary.id == strategy_id)
-        .and_then(|strategy| strategy.launch_plan)
+        .iter()
+        .find_map(|strategy| strategy.plan_for_id(strategy_id))
+        .cloned()
+        .map(|mut plan| {
+            plan.warp = strategy_id.ends_with(strategy::WARP_SUFFIX);
+            plan.strategy_id = strategy_id.to_owned();
+            plan
+        })
         .ok_or_else(|| {
             AppError::new(
                 "strategy_unavailable",
@@ -676,7 +727,7 @@ fn check_manual_conflicts(owned_pid: Option<u32>) -> Result<(), AppError> {
         .find(|process| Some(process.pid) != owned_pid)
     {
         return Err(manual_error(&format!(
-            "Обнаружен winws.exe PID {} ({}). Приложение не будет останавливать этот процесс автоматически.",
+            "Обнаружен процесс zapret с PID {} ({}). Приложение не будет останавливать этот процесс автоматически.",
             process.pid,
             process.executable_path.as_deref().unwrap_or("путь недоступен")
         )));
@@ -738,6 +789,8 @@ pub fn run() {
             update_engine,
             rollback_engine,
             get_rollback_available,
+            check_gui_update,
+            download_gui_update,
             open_service_console
         ])
         .run(tauri::generate_context!())

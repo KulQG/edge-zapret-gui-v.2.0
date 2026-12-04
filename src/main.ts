@@ -11,8 +11,8 @@ import saveIcon from './assets/icons/save.svg?raw'
 import closeIcon from './assets/icons/x.svg?raw'
 import alertIcon from './assets/icons/circle-alert.svg?raw'
 import checkIcon from './assets/icons/circle-check.svg?raw'
-import { cancelStrategyScan, checkCurrentStrategy, getConfig, getDiagnostics, getManualStatus, getRollbackAvailable, getStrategies, getStrategyScanState, importAppearanceAsset, openServiceConsole, readAppearanceAsset, recoverStrategyScan, rollbackEngine, saveAppearance, selectStrategy, startManual, startStrategyScan, stopManual, toAppError, updateEngine } from './bridge'
-import type { AppearanceSettings, AppConfig, AppError, DiagnosticsSnapshot, EngineUpdateProgress, ManualSnapshot, ScanCheck, ScanProgress, ScanScope, ScanStrategyResult, StrategyInfo } from './bridge'
+import { cancelStrategyScan, checkCurrentStrategy, checkGuiUpdate, downloadGuiUpdate, getConfig, getDiagnostics, getManualStatus, getRollbackAvailable, getStrategies, getStrategyScanState, importAppearanceAsset, openServiceConsole, readAppearanceAsset, recoverStrategyScan, rollbackEngine, saveAppearance, selectStrategy, startManual, startStrategyScan, stopManual, toAppError, updateEngine } from './bridge'
+import type { AppearanceSettings, AppConfig, AppError, DiagnosticsSnapshot, EngineUpdateProgress, GuiUpdateOffer, ManualSnapshot, ScanCheck, ScanProgress, ScanScope, ScanStrategyResult, StrategyInfo } from './bridge'
 
 type PageId = 'home' | 'tests' | 'appearance'
 let currentPage: PageId = 'home'
@@ -44,6 +44,10 @@ let serviceConsoleBusy = false
 let updateBusy = false
 let updateError: AppError | null = null
 let updateProgress: EngineUpdateProgress | null = null
+let guiUpdateOffer: GuiUpdateOffer | null = null
+let guiUpdateBusy = false
+let guiUpdateMessage = ''
+let guiUpdateError: AppError | null = null
 let updateFinished: string | null = null
 let updateCleanupWarning: AppError | null = null
 let rollbackAvailable = false
@@ -51,7 +55,7 @@ let deferredHomeRender = false
 let scanScope: ScanScope = 'both'
 let scanAllStrategies = true
 let scanSelectedIds = new Set<string>()
-let scanFastMode = false
+let scanFastMode = true
 let scanProgress: ScanProgress | null = null
 let scanBusy = false
 let scanCancelBusy = false
@@ -102,9 +106,12 @@ function appearanceIsDirty(): boolean {
   return JSON.stringify(appearanceDraft) !== JSON.stringify(config.appearance)
 }
 
-function appearanceMime(assetId: string): string {
-  const extension = assetId.split('.').at(-1)?.toLowerCase()
-  return extension === 'png' ? 'image/png' : extension === 'webp' ? 'image/webp' : 'image/jpeg'
+function appearanceMime(assetId: string): string | undefined {
+  switch (assetId.split('.').at(-1)) {
+    case 'png': return 'image/png'
+    case 'webp': return 'image/webp'
+    case 'jpg': return 'image/jpeg'
+  }
 }
 
 async function getAppearanceAssetUrl(assetId: string): Promise<string> {
@@ -149,7 +156,7 @@ function applyAppearancePreview(backgroundUrl = backgroundPreviewUrl): void {
 
 async function loadAppearanceAssets(settings: AppearanceSettings): Promise<void> {
   const sequence = ++appearanceLoadSequence
-  const backgroundPromise = settings.backgroundAsset
+  const backgroundPromise = settings.backgroundAsset && appearanceMime(settings.backgroundAsset)
     ? getAppearanceAssetUrl(settings.backgroundAsset).then((url) => ({ url, error: null as string | null })).catch((error) => ({ url: null, error: toAppError(error).message }))
     : Promise.resolve({ url: null, error: null as string | null })
   const backgroundResult = await backgroundPromise
@@ -184,7 +191,7 @@ function strategyById(id: string | null | undefined): StrategyInfo | undefined {
 }
 
 function altStrategies(): StrategyInfo[] {
-  return strategies?.filter((item) => item.supported && /\bALT\d*\b/i.test(item.id)) ?? []
+  return strategies?.filter((item) => item.supported && /[ (]ALT\d*\)$/i.test(item.id)) ?? []
 }
 
 function manualConflict(): string | null {
@@ -195,7 +202,7 @@ function manualConflict(): string | null {
   if (diagnostics.winDivert.state === 'running' && !diagnostics.winDivert.managed) return 'Обнаружен сторонний WinDivert. Запуск заблокирован.'
   if (diagnostics.winDivert.error || ['pending', 'unknown', 'error'].includes(diagnostics.winDivert.state)) return 'Не удалось проверить WinDivert. Запуск заблокирован.'
   const ownPid = manualSnapshot?.status.running ? manualSnapshot.status.pid : null
-  if (diagnostics.processes.some((process) => process.pid !== ownPid)) return 'Обнаружен другой winws.exe. Приложение не будет его останавливать.'
+  if (diagnostics.processes.some((process) => process.pid !== ownPid)) return 'Обнаружен другой процесс zapret. Приложение не будет его останавливать.'
   return null
 }
 
@@ -235,7 +242,9 @@ function renderHome(): string {
           <button class="action-button ${running ? 'danger-button' : 'primary-button'}" type="button" data-manual-action="${running ? 'stop' : 'start'}" ${manualBusy || updateBusy || scanBusy || scanCurrentBusy || (!running && (!selected?.supported || !!conflict)) ? 'disabled' : ''}>${icon('power')}<span>${manualBusy ? 'Подождите…' : running ? 'Остановить' : 'Запустить'}</span></button>
           <button class="action-button icon-button update-action" id="update-engine" type="button" title="${escapeHtml(updateTitle || (diagnostics?.engine.installed ? 'Обновить' : 'Установить'))}" aria-label="${diagnostics?.engine.installed ? 'Обновить' : 'Установить'}" ${updateDisabled ? 'disabled' : ''}>${icon('refresh')}</button>
         </div>
-        <div class="secondary-actions">${rollbackAvailable ? `<button class="quiet-button" id="rollback-engine" type="button" ${updateDisabled ? 'disabled' : ''}>${icon('rollback')}<span>Откат</span></button>` : ''}<button class="quiet-button" id="open-service-console" type="button" title="Открыть официальный service.bat с запросом UAC" ${serviceConsoleBusy || updateBusy || manualBusy || scanBusy || scanCurrentBusy ? 'disabled' : ''}>${icon('terminal')}<span>Консоль</span></button></div>
+        <div class="secondary-actions">${rollbackAvailable ? `<button class="quiet-button" id="rollback-engine" type="button" ${updateDisabled ? 'disabled' : ''}>${icon('rollback')}<span>Откат</span></button>` : ''}<button class="quiet-button" id="open-service-console" type="button" title="Открыть официальный service.bat с запросом UAC" ${serviceConsoleBusy || updateBusy || manualBusy || scanBusy || scanCurrentBusy ? 'disabled' : ''}>${icon('terminal')}<span>Консоль</span></button><button class="quiet-button" id="update-gui" type="button" ${guiUpdateBusy || updateBusy || scanBusy || scanCurrentBusy || scanRecoveryPending || manualBusy ? 'disabled' : ''}>${icon('refresh')}<span>${guiUpdateBusy ? guiUpdateOffer ? 'Скачиваем…' : 'Проверяем…' : guiUpdateOffer ? `Скачать GUI ${escapeHtml(guiUpdateOffer.version)}` : 'Обновление GUI'}</span></button></div>
+        <p class="gui-update-status" role="status" ${guiUpdateMessage ? '' : 'hidden'}>${escapeHtml(guiUpdateMessage)}</p>
+        ${guiUpdateError ? errorMarkup(guiUpdateError) : ''}
         ${conflict ? `<p class="inline-warning" role="status">${escapeHtml(conflict)}</p>` : ''}${strategiesError ? errorMarkup(strategiesError) : ''}${manualStatusError ? errorMarkup(manualStatusError) : ''}${manualActionError ? errorMarkup(manualActionError) : ''}${serviceConsoleError ? errorMarkup(serviceConsoleError) : ''}
       </div>
     </div>
@@ -282,7 +291,7 @@ function renderAppearance(): string {
   }
   const draft = appearanceDraft
   const dirty = appearanceIsDirty()
-  const backgroundName = draft.backgroundAsset ? 'Своё изображение' : 'Базовое изображение'
+  const backgroundName = draft.backgroundAsset && appearanceMime(draft.backgroundAsset) ? 'Своё изображение' : 'Базовое изображение'
   const backgroundStatus = appearanceAssetError
     ? `Не удалось открыть сохранённый фон: ${escapeHtml(appearanceAssetError)} Настройки не изменены; проверьте журнал или выберите файл повторно.`
     : ''
@@ -636,6 +645,34 @@ async function runServiceConsole(): Promise<void> {
   finally { serviceConsoleBusy = false; renderCurrentPage() }
 }
 
+async function runGuiUpdate(): Promise<void> {
+  if (guiUpdateBusy || updateBusy || scanBusy || scanCurrentBusy || scanRecoveryPending || manualBusy) return
+  guiUpdateBusy = true
+  guiUpdateMessage = ''
+  guiUpdateError = null
+  renderCurrentPage()
+  try {
+    if (guiUpdateOffer) {
+      const installer = await downloadGuiUpdate(guiUpdateOffer)
+      guiUpdateOffer = null
+      guiUpdateMessage = installer.explorerOpened
+        ? 'Установщик выделен в Проводнике. Закройте ZAPRET GUI и запустите скачанный файл.'
+        : `Закройте ZAPRET GUI и запустите установщик: ${installer.path}`
+    } else {
+      guiUpdateOffer = await checkGuiUpdate()
+      guiUpdateMessage = guiUpdateOffer
+        ? 'Найдена новая версия. Скачайте установщик для обновления.'
+        : 'Более новой версии GUI в GitHub Releases пока нет.'
+    }
+  } catch (error) {
+    guiUpdateError = toAppError(error)
+    if (guiUpdateError.code === 'gui_update_offer_changed') guiUpdateOffer = null
+  } finally {
+    guiUpdateBusy = false
+    renderCurrentPage()
+  }
+}
+
 function selectPage(id: PageId): void {
   currentPage = id
   app!.querySelector('.main-panel')?.classList.toggle('is-appearance', id === 'appearance')
@@ -907,6 +944,7 @@ content.addEventListener('click', (event) => {
   const manual = target.closest<HTMLButtonElement>('[data-manual-action]')?.dataset.manualAction
   if (manual === 'start' || manual === 'stop') void runManualAction(manual)
   if (target.closest('#update-engine')) void runEngineUpdate()
+  if (target.closest('#update-gui')) void runGuiUpdate()
   if (target.closest('#rollback-engine')) void runEngineUpdate(true)
   if (target.closest('#open-service-console')) void runServiceConsole()
   const scanAction = target.closest<HTMLButtonElement>('[data-scan-action]')?.dataset.scanAction

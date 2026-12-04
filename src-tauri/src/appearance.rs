@@ -126,7 +126,7 @@ pub fn read_asset(paths: &DataPaths, asset_id: &str) -> Result<Vec<u8>, AppError
 
 /// Reject settings that refer to missing, replaced, or unsupported local images.
 pub fn verify_references(paths: &DataPaths, settings: &AppearanceSettings) -> Result<(), AppError> {
-    if let Some(id) = &settings.background_asset {
+    if let Some(id) = settings.background_image_asset() {
         read_asset(paths, id)?;
     }
     if let Some(id) = &settings.mascot_asset {
@@ -142,7 +142,7 @@ pub fn verify_references(paths: &DataPaths, settings: &AppearanceSettings) -> Re
 pub fn prune_unused(paths: &DataPaths, settings: &AppearanceSettings) -> Result<usize, AppError> {
     settings.validate()?;
     if !paths.appearance_dir.exists() {
-        if settings.background_asset.is_some() || settings.mascot_asset.is_some() {
+        if settings.background_image_asset().is_some() || settings.mascot_asset.is_some() {
             return Err(missing());
         }
         return Ok(0);
@@ -480,6 +480,30 @@ mod tests {
     fn refuses_path_traversal() {
         let (base, paths) = base_and_paths();
         assert!(read_asset(&paths, "../other.png").is_err());
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn keeps_legacy_background_references_and_files() {
+        let (base, paths) = base_and_paths();
+        let id = format!("{}.mp4", "a".repeat(64));
+        let mut settings = crate::config::AppConfig::default();
+        settings.appearance.background_asset = Some(id.clone());
+        crate::config::save_config(&paths, &settings).unwrap();
+        let stored = crate::config::load_config(&paths).unwrap();
+        assert_eq!(stored, settings);
+        assert!(stored.appearance.background_image_asset().is_none());
+        assert_eq!(prune_unused(&paths, &stored.appearance).unwrap(), 0);
+
+        fs::create_dir(&paths.appearance_dir).unwrap();
+        let legacy = paths.appearance_dir.join(&id);
+        fs::write(&legacy, b"saved background").unwrap();
+        assert!(read_asset(&paths, &id).is_err());
+        assert_eq!(
+            prune_unused(&paths, &AppearanceSettings::default()).unwrap(),
+            0
+        );
+        assert_eq!(fs::read(legacy).unwrap(), b"saved background");
         fs::remove_dir_all(base).unwrap();
     }
 

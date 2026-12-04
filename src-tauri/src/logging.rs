@@ -91,7 +91,9 @@ pub fn append_update_progress(
         crate::engine_update::UpdateStage::StopService => {
             ("stop_service", "Остановка службы zapret")
         }
-        crate::engine_update::UpdateStage::StopManual => ("stop_manual", "Завершение winws.exe"),
+        crate::engine_update::UpdateStage::StopManual => {
+            ("stop_manual", "Завершение процесса движка")
+        }
         crate::engine_update::UpdateStage::StopWinDivert => {
             ("check_windivert", "Проверка WinDivert")
         }

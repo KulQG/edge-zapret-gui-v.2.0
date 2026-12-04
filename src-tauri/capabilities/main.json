@@ -22,6 +22,8 @@
     "allow-update-engine",
     "allow-rollback-engine",
     "allow-get-rollback-available",
+    "allow-check-gui-update",
+    "allow-download-gui-update",
     "allow-open-service-console",
     "core:event:allow-listen"
   ]

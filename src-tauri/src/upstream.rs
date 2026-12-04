@@ -1,4 +1,4 @@
-//! Safe downloader for the official Flowseal GitHub release.
+//! Download verified assets from the official GitHub releases.
 //!
 //! Network access is deliberately limited to the fixed GitHub API endpoint and
 //! its official release asset hosts. No process or shell is involved.
@@ -9,6 +9,7 @@ use std::path::{Component, Path, PathBuf};
 
 const API_HOST: &str = "api.github.com";
 const API_PATH: &str = "/repos/Flowseal/zapret-discord-youtube/releases/latest";
+const GUI_REPOSITORY: &str = "KulQG/edge-zapret-gui-v.2.0";
 const RELEASE_HOST: &str = "github.com";
 const RELEASE_CDN_HOSTS: &[&str] = &[
     "release-assets.githubusercontent.com",
@@ -51,19 +52,41 @@ struct ValidatedRelease {
     sha256: String,
 }
 
+pub(crate) struct GuiRelease {
+    pub(crate) version: String,
+    asset: ValidatedRelease,
+}
+
+impl GuiRelease {
+    pub(crate) fn sha256(&self) -> &str {
+        &self.asset.sha256
+    }
+}
+
 /// Fetches and validates the latest official release, then atomically places
 /// the verified archive at `destination`. `trusted_root` must already exist.
 /// Progress reports `(downloaded bytes, total bytes)` during the archive read.
 pub(crate) fn download_latest_release<F>(
     destination: &Path,
     trusted_root: &Path,
-    mut progress: F,
+    progress: F,
 ) -> Result<DownloadedRelease, AppError>
 where
     F: FnMut(u64, u64),
 {
     let destination = validate_destination(destination, trusted_root)?;
     let release = fetch_release_metadata()?;
+    download_release_to(release, destination, progress)
+}
+
+fn download_release_to<F>(
+    release: ValidatedRelease,
+    destination: PathBuf,
+    mut progress: F,
+) -> Result<DownloadedRelease, AppError>
+where
+    F: FnMut(u64, u64),
+{
     let (temp_path, mut temp_file) = create_temp_file(&destination)?;
     let download_result = download_and_verify(&release, &mut temp_file, &mut progress);
     drop(temp_file);
@@ -80,6 +103,140 @@ where
         bytes: release.size,
         sha256: release.sha256,
     })
+}
+
+pub(crate) fn latest_gui_release() -> Result<Option<GuiRelease>, AppError> {
+    let url = format!("https://{API_HOST}/repos/{GUI_REPOSITORY}/releases/latest");
+    let bytes = winhttp::get_bytes(&url, MAX_METADATA_BYTES).map_err(|error| {
+        if error.code == "upstream_release_invalid" {
+            gui_metadata_error()
+        } else {
+            AppError::new(
+                "gui_update_check_failed",
+                "Не удалось проверить обновление GUI на GitHub.",
+                "Проверьте подключение к интернету и повторите попытку.",
+            )
+        }
+    })?;
+    validate_gui_release(&bytes, env!("CARGO_PKG_VERSION"))
+}
+
+pub(crate) fn download_gui_release(
+    release: GuiRelease,
+    destination: &Path,
+    trusted_root: &Path,
+) -> Result<PathBuf, AppError> {
+    validate_destination(destination, trusted_root)
+        .and_then(|path| download_release_to(release.asset, path, |_, _| {}))
+        .map(|release| release.path)
+        .map_err(|error| match error.code.as_str() {
+            "upstream_archive_write_failed" | "update_destination_invalid" => AppError::new(
+                "gui_update_write_failed",
+                "Не удалось сохранить установщик GUI.",
+                "Проверьте доступ и свободное место в папке данных приложения.",
+            ),
+            "upstream_checksum_mismatch" | "upstream_release_invalid" => AppError::new(
+                "gui_update_integrity_failed",
+                "Размер или контрольная сумма установщика GUI не совпадает с данными релиза.",
+                "Повторите попытку после проверки файла в GitHub Releases.",
+            ),
+            _ => AppError::new(
+                "gui_update_download_failed",
+                "Не удалось скачать установщик GUI.",
+                "Проверьте подключение к интернету и повторите попытку.",
+            ),
+        })
+}
+
+fn validate_gui_release(bytes: &[u8], current: &str) -> Result<Option<GuiRelease>, AppError> {
+    let metadata: ReleaseMetadata =
+        serde_json::from_slice(bytes).map_err(|_| gui_metadata_error())?;
+    if metadata.draft || metadata.prerelease || !valid_tag(&metadata.tag_name) {
+        return Err(gui_metadata_error());
+    }
+    let current = parse_gui_version(current).ok_or_else(gui_metadata_error)?;
+    let mut installers = metadata
+        .assets
+        .iter()
+        .filter_map(|asset| {
+            let version = asset
+                .name
+                .strip_prefix("ZAPRET.GUI_")
+                .or_else(|| asset.name.strip_prefix("ZAPRET GUI_"))?
+                .strip_suffix("_x64-setup.exe")?;
+            Some((
+                parse_gui_version(version)?,
+                version.matches('.').count() == 1,
+                asset,
+            ))
+        })
+        .collect::<Vec<_>>();
+    // The audited MAJOR.MINOR artifact wins over Tauri's raw MAJOR.MINOR.0
+    // artifact when both are attached to the same release.
+    installers.sort_unstable_by_key(|(version, short_name, _)| (*version, *short_name));
+    let (version, short_name, asset) = installers.pop().ok_or_else(gui_metadata_error)?;
+    if version <= current {
+        return Ok(None);
+    }
+    if installers
+        .last()
+        .is_some_and(|(other_version, other_short, _)| {
+            (*other_version, *other_short) == (version, short_name)
+        })
+        || asset.size == 0
+        || asset.size > MAX_ARCHIVE_BYTES
+    {
+        return Err(gui_metadata_error());
+    }
+    let asset_path = asset.name.replace(' ', "%20");
+    let url = format!(
+        "https://github.com/{GUI_REPOSITORY}/releases/download/{}/{asset_path}",
+        metadata.tag_name
+    );
+    if asset.browser_download_url != url {
+        return Err(gui_metadata_error());
+    }
+    let sha256 = parse_sha256_digest(asset.digest.as_deref().ok_or_else(gui_metadata_error)?)
+        .map_err(|_| gui_metadata_error())?;
+    let [major, minor, patch] = version;
+    let version = if patch == 0 {
+        format!("{major}.{minor}")
+    } else {
+        format!("{major}.{minor}.{patch}")
+    };
+    Ok(Some(GuiRelease {
+        version,
+        asset: ValidatedRelease {
+            tag: metadata.tag_name,
+            url,
+            size: asset.size,
+            sha256,
+        },
+    }))
+}
+
+fn parse_gui_version(value: &str) -> Option<[u32; 3]> {
+    fn component(value: &str) -> Option<u32> {
+        if value.len() > 1 && value.starts_with('0')
+            || !value.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            return None;
+        }
+        value.parse().ok()
+    }
+    let mut parts = value.split('.');
+    let major = component(parts.next()?)?;
+    let minor = component(parts.next()?)?;
+    let patch = parts.next().map_or(Some(0), component)?;
+    parts.next().is_none().then_some([major, minor, patch])
+}
+
+fn gui_metadata_error() -> AppError {
+    AppError::new(
+        "gui_update_release_invalid",
+        "В релизе GUI нет однозначно определяемого установщика Windows x64 с SHA-256.",
+        "Повторите проверку, когда будет опубликован полный релиз.",
+    )
 }
 
 fn validate_release_metadata(bytes: &[u8]) -> Result<ValidatedRelease, AppError> {
@@ -339,9 +496,11 @@ mod winhttp {
     }
 
     fn get_session() -> Result<InternetHandle, AppError> {
-        let agent: Vec<u16> = "ZapretGui/0.1 (Windows; official Flowseal release updater)\0"
-            .encode_utf16()
-            .collect();
+        let agent = to_wide(concat!(
+            "ZapretGui/",
+            env!("CARGO_PKG_VERSION"),
+            " (Windows)"
+        ));
         let session = unsafe {
             WinHttpOpen(
                 agent.as_ptr(),
@@ -408,9 +567,7 @@ mod winhttp {
             {
                 return Err(network_error());
             }
-            let headers = to_wide(&format!(
-                "Accept: {accept}\r\nUser-Agent: ZapretGui/0.1\r\n"
-            ));
+            let headers = to_wide(&format!("Accept: {accept}\r\n"));
             if unsafe {
                 WinHttpAddRequestHeaders(
                     request_handle.0,
@@ -541,7 +698,7 @@ mod winhttp {
         let mut downloaded = 0u64;
         let total = read_response(
             response.request.0,
-            MAX_ARCHIVE_BYTES,
+            release.size,
             started,
             ARCHIVE_DEADLINE,
             |chunk| {
@@ -662,6 +819,90 @@ mod winhttp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn gui_metadata(tag: &str, names: &[&str]) -> serde_json::Value {
+        let assets: Vec<_> = names
+            .iter()
+            .map(|name| {
+                let path = name.replace(' ', "%20");
+                serde_json::json!({
+                    "name": name,
+                    "browser_download_url": format!("https://github.com/{GUI_REPOSITORY}/releases/download/{tag}/{path}"),
+                    "size": 4331371,
+                    "digest": format!("sha256:{}", "a".repeat(64))
+                })
+            })
+            .collect();
+        serde_json::json!({
+            "tag_name": tag,
+            "draft": false,
+            "prerelease": false,
+            "assets": assets
+        })
+    }
+
+    #[test]
+    fn compares_gui_installer_version_instead_of_release_tag() {
+        let published = gui_metadata("zapret-gui-v.2.0", &["ZAPRET.GUI_0.1.0_x64-setup.exe"]);
+        assert!(
+            validate_gui_release(published.to_string().as_bytes(), "2.0.0")
+                .unwrap()
+                .is_none()
+        );
+        let next = gui_metadata(
+            "v2.10",
+            &[
+                "ZAPRET GUI_2.10.0_x64-setup.exe",
+                "ZAPRET.GUI_2.10_x64-setup.exe",
+                "SHA256SUMS.txt",
+            ],
+        );
+        let update = validate_gui_release(next.to_string().as_bytes(), "2.9.0")
+            .unwrap()
+            .unwrap();
+        assert_eq!(update.version, "2.10");
+        assert_eq!(update.sha256(), "a".repeat(64));
+        assert!(update.asset.url.ends_with("/ZAPRET.GUI_2.10_x64-setup.exe"));
+        assert!(validate_gui_release(next.to_string().as_bytes(), "2.10.0")
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn rejects_unverified_gui_installers() {
+        let release = gui_metadata("v2.1", &["ZAPRET GUI_2.1_x64-setup.exe"]);
+        let validated = validate_gui_release(release.to_string().as_bytes(), "2.0")
+            .unwrap()
+            .unwrap();
+        assert!(validated
+            .asset
+            .url
+            .ends_with("/ZAPRET%20GUI_2.1_x64-setup.exe"));
+
+        for (field, value) in [
+            ("digest", serde_json::Value::Null),
+            ("size", serde_json::json!(MAX_ARCHIVE_BYTES + 1)),
+            (
+                "browser_download_url",
+                serde_json::json!("https://github.com/not-official/published.exe"),
+            ),
+        ] {
+            let mut invalid = release.clone();
+            invalid["assets"][0][field] = value;
+            assert!(validate_gui_release(invalid.to_string().as_bytes(), "2.0").is_err());
+        }
+        let duplicate = gui_metadata(
+            "v2.1",
+            &[
+                "ZAPRET GUI_2.1_x64-setup.exe",
+                "ZAPRET.GUI_2.1_x64-setup.exe",
+            ],
+        );
+        assert!(validate_gui_release(duplicate.to_string().as_bytes(), "2.0").is_err());
+        let mut prerelease = release.clone();
+        prerelease["prerelease"] = serde_json::json!(true);
+        assert!(validate_gui_release(prerelease.to_string().as_bytes(), "2.0").is_err());
+    }
 
     fn metadata(tag: &str, url: &str, digest: &str) -> Vec<u8> {
         serde_json::json!({

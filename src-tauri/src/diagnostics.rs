@@ -168,14 +168,14 @@ pub fn collect() -> Result<DiagnosticsSnapshot, String> {
         warnings.push("Служба zapret обнаружена, но её путь не подтверждён как управляемый этим приложением. Не изменяйте её без проверки владельца установки.".to_owned());
     }
     if processes.iter().any(|process| !process.managed) {
-        warnings.push("Найден winws.exe вне папки приложения или с недоступным путём. Его нельзя считать управляемым процессом.".to_owned());
+        warnings.push("Найден процесс zapret вне папки приложения или с недоступным путём. Его нельзя считать управляемым процессом.".to_owned());
     }
     if service.state == "running"
         && processes
             .iter()
             .any(|process| process.managed && Some(process.pid) != zapret_pid)
     {
-        warnings.push("Служба zapret и отдельный winws.exe могут одновременно влиять на соединение. Проверьте активный режим перед запуском стратегии.".to_owned());
+        warnings.push("Служба zapret и отдельный процесс движка могут одновременно влиять на соединение. Проверьте активный режим перед запуском стратегии.".to_owned());
     }
 
     Ok(DiagnosticsSnapshot {
@@ -247,12 +247,11 @@ fn inspect_engine(engine_dir: &Path) -> EngineDiagnostic {
         },
         Ok(_) => {
             let required_files = [
-                engine_dir.join("bin").join("winws.exe"),
                 engine_dir.join("bin").join("WinDivert.dll"),
                 engine_dir.join("bin").join("WinDivert64.sys"),
                 engine_dir.join("service.bat"),
             ];
-            let missing: Vec<_> = required_files
+            let mut missing: Vec<_> = required_files
                 .iter()
                 .filter(|path| !path.is_file())
                 .map(|path| {
@@ -262,6 +261,9 @@ fn inspect_engine(engine_dir: &Path) -> EngineDiagnostic {
                         .to_string()
                 })
                 .collect();
+            if let Err(reason) = crate::strategy::engine_executable(engine_dir) {
+                missing.push(reason);
+            }
             let lists_present = engine_dir.join("lists").is_dir();
             let strategies_present = fs::read_dir(engine_dir)
                 .ok()
@@ -577,7 +579,7 @@ fn inspect_winws_processes(
     let mut processes = Vec::new();
     while success != 0 {
         let name = wide_array_to_string(&entry.szExeFile);
-        if name.eq_ignore_ascii_case("winws.exe") {
+        if crate::strategy::is_engine_executable_name(name.as_ref()) {
             processes.push(inspect_winws_process(entry.th32ProcessID, managed_engine));
         }
         success = unsafe { Process32NextW(snapshot.0, &mut entry) };
@@ -645,7 +647,7 @@ fn is_managed_winws(executable: &Path, managed_engine: Option<&Path>) -> bool {
         .unwrap_or(false)
         && executable
             .file_name()
-            .map(|name| name.eq_ignore_ascii_case("winws.exe"))
+            .map(crate::strategy::is_engine_executable_name)
             .unwrap_or(false)
 }
 
